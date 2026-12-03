@@ -4,7 +4,7 @@
 Run from project root:
     python3 scripts/generate_static_gallery.py
 
-This writes `gallery_static.html` in the project root. Re-run after regenerating
+This writes `index.html` in the project root. Re-run after regenerating
 `images_manifest.json` to update the static page.
 """
 import json
@@ -23,7 +23,7 @@ def get_root_from_args():
 
 ROOT = get_root_from_args()
 MANIFEST_PATH = ROOT / 'images_manifest.json'
-OUT_PATH = ROOT / 'gallery_static.html'
+OUT_PATH = ROOT / 'index.html'
 
 
 def build_html(manifest):

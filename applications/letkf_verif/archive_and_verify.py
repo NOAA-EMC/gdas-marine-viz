@@ -111,7 +111,8 @@ def submit_cycles(archive, archive_root, state, state_path, args):
                 command = [sys.executable, str(args.cycle_script.resolve()), str(config),
                            '--after-cycle', previous.strftime('%Y%m%d%H'),
                            '--through-cycle', latest.strftime('%Y%m%d%H'), '--wait',
-                           '--job-name', job_name(output_dir), '--sbatch', args.sbatch]
+                           '--job-name', job_name(output_dir), '--sbatch', args.sbatch,
+                           '--site-script', str(args.site_script.resolve())]
                 print('%s: plotting cycles after %s through %s' %
                       (pslot, previous.strftime('%Y%m%d%H'), latest.strftime('%Y%m%d%H')),
                       flush=True)
@@ -128,8 +129,10 @@ def submit_cycles(archive, archive_root, state, state_path, args):
             failures.append(pslot)
             continue
         try:
-            subprocess.run([sys.executable, str(args.site_script.resolve()), str(output_dir)],
-                           check=True)
+            if process is None:
+                # No new cycles, so run_vrfy.py did not refresh the gallery itself.
+                subprocess.run([sys.executable, str(args.site_script.resolve()),
+                                str(output_dir)], check=True)
             updated = dict(state)
             updated[str(archive_dir)] = latest.strftime('%Y%m%d%H')
             save_cycle_state(state_path, updated)

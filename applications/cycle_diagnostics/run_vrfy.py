@@ -68,6 +68,10 @@ if __name__ == "__main__":
     parser.add_argument("--wait", action="store_true", help="Wait for all plotting jobs")
     parser.add_argument("--job-name", help="Override the Slurm job name")
     parser.add_argument("--sbatch", default="sbatch", help="sbatch executable")
+    parser.add_argument("--site-script",
+                        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
+                                             'display_diags', 'update_site.py'),
+                        help="gallery update script run on vrfyout after --wait succeeds")
     args = parser.parse_args()
     if bool(args.after_cycle) != bool(args.through_cycle):
         parser.error("--after-cycle and --through-cycle must be used together")
@@ -95,12 +99,10 @@ if __name__ == "__main__":
         config['end_pdy'] = max(str(config['end_pdy']), args.through_cycle[:8])
 
     # Iterate over the date range
-    pdys = []
     processes = []
     failures = []
     for pdy in iterate_pdy_range(config['start_pdy'], config['end_pdy']):
         context = copy.deepcopy(config)
-        pdys.append(pdy)
         for cyc in config["cycs"]:
             if args.after_cycle and not (args.after_cycle < pdy + str(cyc) <= args.through_cycle):
                 continue
@@ -135,37 +137,18 @@ if __name__ == "__main__":
     if failures:
         sys.exit(1)
 
-    # Create the list of years, months, and days from pdys
-    pdys = sorted(pdys)
-    years = list(set([pdy[:4] for pdy in pdys]))
-    months = list(set([pdy[4:6] for pdy in pdys]))
-    days = list(set([pdy[6:] for pdy in pdys]))
-
-    # make sure the elements of years, months, and days are unique
-    years = list(set(years))
-    months = list(set(months))
-    days = list(set(days))
-
-    # sort the years, months, and days
-    years.sort()
-    months.sort()
-    days.sort()
-
-    # Create the HTML document
+    # Copy the stylesheets used by the gallery page that update_site.py writes
     srcdir = os.path.join(context['homegdasmarineviz'], 'static', 'css')
     dstdir = context['vrfyout']
     os.makedirs(dstdir, exist_ok=True)
     subprocess.run(f"cp -r {srcdir}/* {dstdir}/", shell=True)
-    template_path = os.path.join(context['homegdasmarineviz'], 'templates', 'index_vrfy_marine.html.j2')
-    output_html = os.path.join(dstdir, 'index.html')
 
-    # define the html context
-    html_context = {
-        'year_list': years,
-        'month_list': months,
-        'day_list': days,
-        'pslot': template_dict["pslot"],
-    }
-
-    # render the html
-    render_html(template_path, output_html, html_context)
+    # Once the plotting jobs have finished, rebuild the gallery (index.html)
+    if args.wait:
+        site = subprocess.run([sys.executable, os.path.abspath(args.site_script), dstdir])
+        if site.returncode:
+            print(f"Gallery update failed with exit code {site.returncode}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print(f"Plotting jobs submitted; once they finish, run "
+              f"{os.path.abspath(args.site_script)} {dstdir} to update the gallery.")

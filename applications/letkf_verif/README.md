@@ -228,8 +228,9 @@ checkpoint beside the lock (`.archive-verif.lock.cycles.yaml`, or
 `--cycle-state PATH`), including when retrieval fails partway through. Preserve
 this file to retry unfinished cycles; deleting it resets the baseline to the
 current download trackers. All selected plotting jobs are submitted with
-`sbatch --wait`, and the driver waits for them before regenerating that
-experiment's manifest and static gallery. A failed submission, plotting job,
+`sbatch --wait`; once they succeed, `run_vrfy.py` regenerates that
+experiment's manifest and static gallery (`index.html`) itself, and the driver
+waits for it. A failed submission, plotting job,
 or gallery update leaves the checkpoint unchanged, so the batch is retried
 on the next invocation. Galleries are also refreshed when there are no new
 cycles. Unlike the external `update_all`, this does not delete logs, jobcards,

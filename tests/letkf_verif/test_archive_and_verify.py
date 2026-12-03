@@ -57,10 +57,15 @@ def workflow(tmp_path):
             'vrfyout': str(cycle_root / name),
         }))
     fake_cycle = write(tmp_path / 'cycle.py',
-                       'import os, pathlib, sys\n'
+                       'import os, pathlib, subprocess, sys\n'
                        'with open(os.environ["CYCLES"], "a") as f:\n'
                        '    print(pathlib.Path.cwd(), *sys.argv[1:], file=f)\n'
-                       'sys.exit(int(os.environ.get("CYCLE_EXIT", "0")))\n')
+                       'code = int(os.environ.get("CYCLE_EXIT", "0"))\n'
+                       'if code:\n'
+                       '    sys.exit(code)\n'
+                       'site = sys.argv[sys.argv.index("--site-script") + 1]\n'
+                       'sys.exit(subprocess.call([sys.executable, site,\n'
+                       '                          str(pathlib.Path.cwd().parent)]))\n')
     fake_site = write(tmp_path / 'site.py',
                       'import os, sys\n'
                       'with open(os.environ["SITES"], "a") as f:\n'
@@ -269,6 +274,7 @@ def test_new_cycles_are_retried_and_gallery_follows_success(tmp_path):
     calls = (tmp_path / 'cycles').read_text()
     assert '--after-cycle 2024010112 --through-cycle 2024010200 --wait' in calls
     assert '--sbatch %s' % (tmp_path / 'sbatch') in calls
+    assert '--site-script %s' % (tmp_path / 'site.py') in calls
     env['CYCLE_EXIT'] = '0'
     success = subprocess.run(args, text=True, capture_output=True, env=env)
     assert success.returncode == 0, success.stderr
