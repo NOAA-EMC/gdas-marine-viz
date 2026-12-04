@@ -58,6 +58,28 @@ def generate_jobcard(template_path, output_path, context):
     print(f"Bash script generated at: {output_path}")
 
 
+def report_failures(pslot, failures, total, tail_lines=10):
+    """Print a summary of failed cycle jobs, with the end of each job's log."""
+    out = sys.stderr
+    banner = f"!!!!! {pslot}: {len(failures)} of {total} cycle job(s) FAILED !!!!!"
+    print(banner, file=out)
+    for cycle, jobcard, log, reason in failures:
+        if log is None:
+            print(f"  FAILED cycle {cycle} ({reason})", file=out)
+            continue
+        log_path = os.path.abspath(log)
+        print(f"  FAILED cycle {cycle} ({reason}); log: {log_path}", file=out)
+        try:
+            with open(log_path, errors='replace') as stream:
+                lines = stream.read().splitlines()[-tail_lines:]
+        except OSError as exc:
+            print(f"    (could not read log: {exc})", file=out)
+            continue
+        for line in lines:
+            print(f"    | {line}", file=out)
+    print("!" * len(banner), file=out, flush=True)
+
+
 # Example usage
 if __name__ == "__main__":
 
@@ -71,7 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("--site-script",
                         default=os.path.join(os.path.dirname(os.path.realpath(__file__)), '..',
                                              'display_diags', 'update_site.py'),
-                        help="gallery update script run on vrfyout after --wait succeeds")
+                        help="gallery update script run on vrfyout once --wait jobs finish")
     args = parser.parse_args()
     if bool(args.after_cycle) != bool(args.through_cycle):
         parser.error("--after-cycle and --through-cycle must be used together")
@@ -124,18 +146,18 @@ if __name__ == "__main__":
             if args.job_name:
                 command.append("--job-name=" + args.job_name)
             command.append(jobcard)
+            cycle = pdy + str(cyc)
             try:
-                processes.append((jobcard, subprocess.Popen(command)))
+                processes.append((cycle, jobcard, jobcard_name + ".log",
+                                  subprocess.Popen(command)))
             except OSError as exc:
                 print(f"Failed to submit {jobcard}: {exc}", file=sys.stderr)
-                failures.append(jobcard)
+                failures.append((cycle, jobcard, None, f"submission failed: {exc}"))
 
-    for jobcard, process in processes:
+    for cycle, jobcard, log, process in processes:
         if process.wait():
             print(f"Job {jobcard} failed with exit code {process.returncode}", file=sys.stderr)
-            failures.append(jobcard)
-    if failures:
-        sys.exit(1)
+            failures.append((cycle, jobcard, log, f"exit code {process.returncode}"))
 
     # Copy the stylesheets used by the gallery page that update_site.py writes
     srcdir = os.path.join(context['homegdasmarineviz'], 'static', 'css')
@@ -143,12 +165,22 @@ if __name__ == "__main__":
     os.makedirs(dstdir, exist_ok=True)
     subprocess.run(f"cp -r {srcdir}/* {dstdir}/", shell=True)
 
-    # Once the plotting jobs have finished, rebuild the gallery (index.html)
+    # Once the plotting jobs have finished, rebuild the gallery (index.html) from
+    # whatever plots exist, even if some cycles failed, so one bad cycle does not
+    # hide the rest.
+    site_failed = False
     if args.wait:
+        sys.stdout.flush()
         site = subprocess.run([sys.executable, os.path.abspath(args.site_script), dstdir])
         if site.returncode:
             print(f"Gallery update failed with exit code {site.returncode}", file=sys.stderr)
-            sys.exit(1)
+            site_failed = True
     else:
         print(f"Plotting jobs submitted; once they finish, run "
               f"{os.path.abspath(args.site_script)} {dstdir} to update the gallery.")
+
+    if failures:
+        report_failures(context['pslot'], failures, len(processes) + sum(
+            1 for failure in failures if failure[2] is None))
+    if failures or site_failed:
+        sys.exit(1)

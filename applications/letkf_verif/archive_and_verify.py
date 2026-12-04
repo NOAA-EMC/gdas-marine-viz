@@ -124,7 +124,9 @@ def submit_cycles(archive, archive_root, state, state_path, args):
             failures.append(pslot)
     for pslot, archive_dir, output_dir, latest, process in submitted:
         if process is not None and process.wait():
-            print('%s: cycle verification failed (exit %s)' % (pslot, process.returncode),
+            print('%s: cycle verification failed (exit %s); tracker left at %s so the '
+                  'failed cycles are retried next run (see FAILED summary above)'
+                  % (pslot, process.returncode, state[str(archive_dir)]),
                   file=sys.stderr, flush=True)
             failures.append(pslot)
             continue

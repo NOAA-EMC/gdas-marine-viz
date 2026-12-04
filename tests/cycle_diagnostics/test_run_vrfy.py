@@ -107,8 +107,14 @@ def test_selected_cycles_wait_and_report_job_failure(tmp_path):
     root = Path(__file__).resolve().parents[2]
     sbatch = tmp_path / 'sbatch'
     sbatch.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
-                      'case "$*" in *20240102.00*) exit 1;; esac\n')
+                      'case "$*" in *20240102.00*)\n'
+                      '  echo "No matching paths found" > vrfy_jobcard.test.20240102.00.log\n'
+                      '  exit 1;; esac\n')
     sbatch.chmod(0o755)
+    site = tmp_path / 'site.py'
+    site.write_text('import os, sys\n'
+                    'with open(os.environ["SITES"], "a") as f:\n'
+                    '    print(sys.argv[1], file=f)\n')
     config = tmp_path / 'config.yaml'
     config.write_text(yaml.safe_dump({
         'pslot': 'test', 'start_pdy': '20240101', 'end_pdy': '20240101',
@@ -116,20 +122,26 @@ def test_selected_cycles_wait_and_report_job_failure(tmp_path):
         'base_exp_path': str(tmp_path), 'vrfyout': str(tmp_path / 'out'),
     }))
     env = os.environ.copy()
-    env.update(CALLS=str(tmp_path / 'calls'))
+    env.update(CALLS=str(tmp_path / 'calls'), SITES=str(tmp_path / 'sites'))
     result = subprocess.run(
         [sys.executable, str(root / 'applications/cycle_diagnostics/run_vrfy.py'),
          str(config), '--after-cycle', '2024010112', '--through-cycle', '2024010200',
-         '--wait', '--job-name', 'archiveverif-test', '--sbatch', str(sbatch)],
+         '--wait', '--job-name', 'archiveverif-test', '--sbatch', str(sbatch),
+         '--site-script', str(site)],
         cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode != 0
     assert 'failed with exit code' in result.stderr
+    assert 'test: 1 of 2 cycle job(s) FAILED' in result.stderr
+    assert ('FAILED cycle 2024010200 (exit code 1); log: %s'
+            % (tmp_path / 'vrfy_jobcard.test.20240102.00.log')) in result.stderr
+    assert '    | No matching paths found' in result.stderr
+    # The gallery is still rebuilt from the cycles that succeeded.
+    assert (tmp_path / 'sites').read_text().split() == [str(tmp_path / 'out')]
     calls = (tmp_path / 'calls').read_text().splitlines()
     assert len(calls) == 2
     assert all('--wait --job-name=archiveverif-test' in line for line in calls)
     assert any('20240101.18.sh' in line for line in calls)
     assert any('20240102.00.sh' in line for line in calls)
-    assert not (tmp_path / 'sites').exists()
 
 
 def test_wait_success_updates_gallery(tmp_path):
