@@ -69,7 +69,7 @@ if __name__ == "__main__":
     parser.add_argument("--job-name", help="Override the Slurm job name")
     parser.add_argument("--sbatch", default="sbatch", help="sbatch executable")
     parser.add_argument("--site-script",
-                        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
+                        default=os.path.join(os.path.dirname(os.path.realpath(__file__)), '..',
                                              'display_diags', 'update_site.py'),
                         help="gallery update script run on vrfyout after --wait succeeds")
     args = parser.parse_args()
