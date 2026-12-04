@@ -227,7 +227,7 @@ This will generate and submit the job cards for all the **cycles** defined by `c
 
 ---
 #### View the results
-The script above will create figures according to the specified configuration. An `index.html` file is also generated to facilitate browsing through the results.
+The script above will create figures according to the specified configuration. With `--wait`, `run_vrfy.py` waits for the plotting jobs and, if they all succeed, runs `applications/display_diags/update_site.py` on `vrfyout` to generate an `index.html` gallery for browsing through the results (use `--site-script PATH` to run a different script). Without `--wait`, run `python applications/display_diags/update_site.py <vrfyout>` yourself once the jobs have finished.
 
 ##### On hera
 `X2GO` is probably the simplest option to start a browser and view the results.

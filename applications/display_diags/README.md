@@ -5,7 +5,7 @@ Overview
 This small site provides two gallery options for viewing PNG outputs under `gdas.YYYYMMDD.HH` cycle directories:
 
 - `gallery.html` — dynamic page that prefers a pre-generated `images_manifest.json` and falls back to server directory index parsing if the manifest isn't available.
-- `gallery_static.html` — self-contained static page produced by `scripts/generate_static_gallery.py` that embeds the manifest JSON.
+- `index.html` — self-contained static page produced by `scripts/generate_static_gallery.py` that embeds the manifest JSON.
 
 Scripts
 
@@ -13,7 +13,7 @@ Scripts
   - Walks `gdas.*` cycle directories under `root` (default project root) and writes `images_manifest.json` (default) or the file specified by `--out` (file path or directory).
 
 - `scripts/generate_static_gallery.py [root]`
-  - Reads `images_manifest.json` from `root` and writes `gallery_static.html` into `root`.
+  - Reads `images_manifest.json` from `root` and writes `index.html` into `root`.
 
 - `scripts/update_site.py [root] [--out PATH]`
   - Wrapper that runs the manifest generator then the static generator; forwards `--out` to the manifest generator.
@@ -36,7 +36,7 @@ Serve locally for quick verification:
 
 ```bash
 python3 -m http.server 8000
-# open http://localhost:8000/gallery.html or /gallery_static.html
+# open http://localhost:8000/gallery.html or /index.html
 ```
 
 Customizing appearance

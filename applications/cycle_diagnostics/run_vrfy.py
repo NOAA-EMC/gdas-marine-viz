@@ -1,4 +1,5 @@
 from jinja2 import Template
+import argparse
 import subprocess
 from datetime import datetime, timedelta
 import yaml
@@ -57,15 +58,53 @@ def generate_jobcard(template_path, output_path, context):
     print(f"Bash script generated at: {output_path}")
 
 
+def report_failures(pslot, failures, total, tail_lines=10):
+    """Print a summary of failed cycle jobs, with the end of each job's log."""
+    out = sys.stderr
+    banner = f"!!!!! {pslot}: {len(failures)} of {total} cycle job(s) FAILED !!!!!"
+    print(banner, file=out)
+    for cycle, jobcard, log, reason in failures:
+        if log is None:
+            print(f"  FAILED cycle {cycle} ({reason})", file=out)
+            continue
+        log_path = os.path.abspath(log)
+        print(f"  FAILED cycle {cycle} ({reason}); log: {log_path}", file=out)
+        try:
+            with open(log_path, errors='replace') as stream:
+                lines = stream.read().splitlines()[-tail_lines:]
+        except OSError as exc:
+            print(f"    (could not read log: {exc})", file=out)
+            continue
+        for line in lines:
+            print(f"    | {line}", file=out)
+    print("!" * len(banner), file=out, flush=True)
+
+
 # Example usage
 if __name__ == "__main__":
 
-    # Get the YAML configuration file name from the input argument
-    if len(sys.argv) != 2:
-        print("Usage: python run_vrfy.py <config.yaml>")
-        sys.exit(1)
-
-    config_file = sys.argv[1]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config_file")
+    parser.add_argument("--after-cycle", help="Submit only cycles after YYYYMMDDHH")
+    parser.add_argument("--through-cycle", help="Submit only cycles through YYYYMMDDHH")
+    parser.add_argument("--wait", action="store_true", help="Wait for all plotting jobs")
+    parser.add_argument("--job-name", help="Override the Slurm job name")
+    parser.add_argument("--sbatch", default="sbatch", help="sbatch executable")
+    parser.add_argument("--site-script",
+                        default=os.path.join(os.path.dirname(os.path.realpath(__file__)), '..',
+                                             'display_diags', 'update_site.py'),
+                        help="gallery update script run on vrfyout once --wait jobs finish")
+    args = parser.parse_args()
+    if bool(args.after_cycle) != bool(args.through_cycle):
+        parser.error("--after-cycle and --through-cycle must be used together")
+    if args.after_cycle:
+        for value in (args.after_cycle, args.through_cycle):
+            if len(value) != 10 or not value.isdigit():
+                parser.error("cycle bounds must be YYYYMMDDHH")
+            datetime.strptime(value, "%Y%m%d%H")
+        if args.after_cycle > args.through_cycle:
+            parser.error("--after-cycle must not be later than --through-cycle")
+    config_file = args.config_file
 
     # Read the YAML template from the file
     with open(config_file, "r") as file:
@@ -77,13 +116,18 @@ if __name__ == "__main__":
     # Render the template with Jinja2
     template = Template(yaml_template)
     config = yaml.safe_load(template.render(pslot=template_dict["pslot"]))
+    if args.after_cycle:
+        config['start_pdy'] = min(str(config['start_pdy']), args.after_cycle[:8])
+        config['end_pdy'] = max(str(config['end_pdy']), args.through_cycle[:8])
 
     # Iterate over the date range
-    pdys = []
+    processes = []
+    failures = []
     for pdy in iterate_pdy_range(config['start_pdy'], config['end_pdy']):
         context = copy.deepcopy(config)
-        pdys.append(pdy)
         for cyc in config["cycs"]:
+            if args.after_cycle and not (args.after_cycle < pdy + str(cyc) <= args.through_cycle):
+                continue
             # Update the cycle's date
             context.update({"pdy": pdy, "cyc": cyc})
 
@@ -96,39 +140,47 @@ if __name__ == "__main__":
             generate_jobcard(template_jobcard, jobcard, context)
 
             # Submit the plotting job
-            subprocess.run(f"sbatch {jobcard}", shell=True)
+            command = [args.sbatch]
+            if args.wait:
+                command.append("--wait")
+            if args.job_name:
+                command.append("--job-name=" + args.job_name)
+            command.append(jobcard)
+            cycle = pdy + str(cyc)
+            try:
+                processes.append((cycle, jobcard, jobcard_name + ".log",
+                                  subprocess.Popen(command)))
+            except OSError as exc:
+                print(f"Failed to submit {jobcard}: {exc}", file=sys.stderr)
+                failures.append((cycle, jobcard, None, f"submission failed: {exc}"))
 
-    # Create the list of years, months, and days from pdys
-    pdys = sorted(pdys)
-    years = list(set([pdy[:4] for pdy in pdys]))
-    months = list(set([pdy[4:6] for pdy in pdys]))
-    days = list(set([pdy[6:] for pdy in pdys]))
+    for cycle, jobcard, log, process in processes:
+        if process.wait():
+            print(f"Job {jobcard} failed with exit code {process.returncode}", file=sys.stderr)
+            failures.append((cycle, jobcard, log, f"exit code {process.returncode}"))
 
-    # make sure the elements of years, months, and days are unique
-    years = list(set(years))
-    months = list(set(months))
-    days = list(set(days))
-
-    # sort the years, months, and days
-    years.sort()
-    months.sort()
-    days.sort()
-
-    # Create the HTML document
+    # Copy the stylesheets used by the gallery page that update_site.py writes
     srcdir = os.path.join(context['homegdasmarineviz'], 'static', 'css')
     dstdir = context['vrfyout']
     os.makedirs(dstdir, exist_ok=True)
     subprocess.run(f"cp -r {srcdir}/* {dstdir}/", shell=True)
-    template_path = os.path.join(context['homegdasmarineviz'], 'templates', 'index_vrfy_marine.html.j2')
-    output_html = os.path.join(dstdir, 'index.html')
 
-    # define the html context
-    html_context = {
-        'year_list': years,
-        'month_list': months,
-        'day_list': days,
-        'pslot': template_dict["pslot"],
-    }
+    # Once the plotting jobs have finished, rebuild the gallery (index.html) from
+    # whatever plots exist, even if some cycles failed, so one bad cycle does not
+    # hide the rest.
+    site_failed = False
+    if args.wait:
+        sys.stdout.flush()
+        site = subprocess.run([sys.executable, os.path.abspath(args.site_script), dstdir])
+        if site.returncode:
+            print(f"Gallery update failed with exit code {site.returncode}", file=sys.stderr)
+            site_failed = True
+    else:
+        print(f"Plotting jobs submitted; once they finish, run "
+              f"{os.path.abspath(args.site_script)} {dstdir} to update the gallery.")
 
-    # render the html
-    render_html(template_path, output_html, html_context)
+    if failures:
+        report_failures(context['pslot'], failures, len(processes) + sum(
+            1 for failure in failures if failure[2] is None))
+    if failures or site_failed:
+        sys.exit(1)
