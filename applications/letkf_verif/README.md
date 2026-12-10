@@ -251,6 +251,26 @@ Its default lock is in the comparisons directory. Existing per-cycle caches
 are not invalidated when previously cached partial data is supplemented; use
 the existing `PRECOMPUTE_OPTS=--force` when those caches need rebuilding.
 
+#### RTOFS nowcasts
+
+After `archive_and_verify.py` finishes, and even if it fails,
+`run_archive_verif.sh` runs `../display_diags/get_hpss_rtofs.py`. That script
+pulls the operational RTOFS 2D nowcast files
+(`rtofs_glo_2ds_{n000,n006,n012,n018}_{diag,ice,prog}.nc`) from the daily
+`com_rtofs_v*_rtofs.YYYYMMDD.nc.tar` archives under
+`/NCEPPROD/1year/hpssprod/runhistory/rhYYYY/YYYYMM/YYYYMMDD/`. The member
+names have no date, so each day goes into its own
+`/scratch3/NCEPDEV/da/Andrew.Eichmann/stmp/hpss/rtofs/YYYYMMDD/`. Each run
+lists HPSS for every year from `--start` (default `20260101`) and downloads
+every day without a local directory, so gaps are filled too. A day is extracted
+into `.partial.YYYYMMDD`, checked for all twelve files (`htar` exits 0 even when
+a member is missing), and only then renamed into place. A failed day is
+reported, the script moves on to the next day, and the failed day is retried on
+the next run. Three failures in a row end the run. The script has its own lock
+in the destination directory. Pass options such as `--max-days N`, `--end
+YYYYMMDD` or `--dest DIR` through `RTOFS_OPTS`; `--dry-run` lists the pending
+days.
+
 ## Relationship to `statestats_ostia`
 
 Both compare a model surface state to OSTIA, and both read the same
