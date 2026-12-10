@@ -453,15 +453,22 @@ def fig_verif_series(cycles, cfg):
         return np.array([P.get(cycles[c], 'state', n, 'ocean', 'verif', p, st,
                                reg, 'rms') for c in order], dtype='f8')
 
+    # At most four panels a row: with RTOFS configured there are eight
+    # products, and PRODUCTS puts its four after the L4 four in the same
+    # variable order, so the second row lines up under the first.
+    ncol = min(4, len(prods))
+    nrow = (len(prods) + ncol - 1) // ncol
     written = []
     for reg in regions:
-        fig, axes = plt.subplots(1, len(prods),
-                                 figsize=(4.2 * len(prods), 3.4),
+        fig, axes = plt.subplots(nrow, ncol,
+                                 figsize=(4.2 * ncol, 3.4 * nrow),
                                  squeeze=False)
+        for ax in axes.ravel()[len(prods):]:
+            ax.set_visible(False)
         drawn = False
         for c, p in enumerate(prods):
             spec = LV.PRODUCTS[p]
-            ax = axes[0][c]
+            ax = axes[c // ncol][c % ncol]
             series = {n: (rms(n, p, 'bkg', reg), rms(n, p, 'ana', reg))
                       for n in names}
             if not _time_lines(ax, t, series, col, single):

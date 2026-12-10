@@ -217,10 +217,23 @@ def build(cfg, cycles):
     if prods:
         L.append('## 4. Fit to gridded analyses (lower is better)')
         L.append('')
-        L.append('RMS(model - product) over the global ocean. ADT has the mean '
-                 'of each field removed over the points where both are valid, '
-                 'so its bias is zero by construction and only the RMS is '
-                 'meaningful.')
+        anomalies = [LV.PRODUCTS[p]['label'] for p in prods
+                     if LV.PRODUCTS[p].get('remove_mean')]
+        L.append('RMS(model - product) over the global ocean.%s'
+                 % ((' %s %s the mean of each field removed over the points '
+                     'where both are valid, so %s bias is zero by '
+                     'construction and only the RMS is meaningful.'
+                     % (' and '.join(anomalies),
+                        'has' if len(anomalies) == 1 else 'have',
+                        'its' if len(anomalies) == 1 else 'their'))
+                    if anomalies else ''))
+        if any(p in LV.GROUPS['rtofs'] for p in prods):
+            L.append('')
+            L.append('RTOFS rows score against the operational RTOFS '
+                     'nowcast, a model analysis that assimilates altimetry, '
+                     'satellite SST and sea-ice concentration itself: a '
+                     'comparison with another system, not independent '
+                     'validation.')
         L.append('')
         hdr = [ref] + others
         L.append('| product | state | ' + ' | '.join(hdr) + ' |')

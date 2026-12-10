@@ -1438,7 +1438,7 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
                        '%s and the model state%s - %s'
                        % (spec['label'], note, _when(data)),
                        'verif_maps_%s.png' % prod, view, limits=limits,
-                       cb_label='%s (%s)' % (prod.upper(), spec['units']),
+                       cb_label='%s (%s)' % (LV.short_label(prod), spec['units']),
                        dpi=VERIF_MAP_DPI) or out
     return out
 

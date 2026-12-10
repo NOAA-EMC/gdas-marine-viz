@@ -69,6 +69,13 @@ verification:
     sss: /scratch3/NCEPDEV/da/common/validation/copernicus_sss
     sst: /scratch3/NCEPDEV/da/Guillaume.Vernieres/runs/gfs-dev/monitor/ostia_raw
     icec: /scratch3/NCEPDEV/da/Guillaume.Vernieres/runs/gfs-dev/monitor/ostia_raw   # OSTIA sea_ice_fraction vs aice_h
+    # The operational RTOFS nowcast as a further gridded analysis: SSH, SSS,
+    # SST and ice concentration (rtofs_ssh, rtofs_sss, rtofs_sst, rtofs_icec;
+    # name any of them instead to take only those). The directory is the one
+    # display_diags/get_hpss_rtofs.py downloads into. Scored at cycles whose
+    # file is there; RTOFS assimilates altimetry, SST and ice itself, so it is
+    # a second system to compare with, not independent validation.
+    # rtofs: /scratch3/NCEPDEV/da/Andrew.Eichmann/stmp/hpss/rtofs
 
 # Regional frontal-current diagnostic, staged into `figs/` by
 # build_comparison.py.  `strong_speed_mps` is one absolute geostrophic-speed

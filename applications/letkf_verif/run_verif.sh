@@ -68,7 +68,10 @@
 #            what was drawn from which cache files). A rerun that added one
 #            cycle redraws that cycle and the across-date sequences only.
 #            BUILD_OPTS="--force" redoes everything after the precompute,
-#            PRECOMPUTE_OPTS="--force" the precompute.
+#            PRECOMPUTE_OPTS="--force" the precompute. A cached cycle whose
+#            gridded-product verification is missing a product that has
+#            since become available (compute_cycle.verif_stale) has just
+#            that rescored, and its page join redone.
 #
 # Sizing: a measured worker peaks around 3 GB RSS (sacct on a real run);
 # WORKER_GB=5 (the default) leaves margin. A step killed for memory says
@@ -391,7 +394,7 @@ eval "$(python3 - "$CFG" "$OUT" "$(has_force "$PRECOMPUTE_OPTS")" <<'PY'
 import os, sys
 sys.path.insert(0, os.getcwd())
 from lv_common import load_config
-from compute_cycle import is_cached
+from compute_cycle import is_cached, verif_stale
 path, out, force = sys.argv[1], sys.argv[2], sys.argv[3] == '1'
 cfg = load_config(path, None, None, None)
 cycles = [str(c) for c in cfg['cycles']]
@@ -403,7 +406,11 @@ for e in cfg['experiments']:
     # the cache precompute_experiment.py --outdir writes this experiment to
     ecfg = load_config(path, None, os.path.join(out, 'precompute-' + e.name),
                        None)
-    todo = [c for c in cycles if force or not is_cached(ecfg, c)]
+    # a cached cycle is redone too when a gridded product it was not scored
+    # against has turned up since (e.g. the RTOFS nowcast, which reaches
+    # HPSS a day or two after its cycle); that redoes only the verification
+    todo = [c for c in cycles
+            if force or not is_cached(ecfg, c) or verif_stale(ecfg, c)]
     print('CYCLES_FOR[%s]="%s"' % (e.name, ' '.join(cycles)))
     print('TODO_FOR[%s]="%s"' % (e.name, ' '.join(todo)))
 PY

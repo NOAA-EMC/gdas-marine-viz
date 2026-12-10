@@ -1042,7 +1042,6 @@ def compute(grid, exp, cycle, cfg):
     lines = section_lines(grid, cfg, stride)
 
     res, maps = {'map_stride': stride}, {}
-    verif_scores = {}
     for realm in ('ocean', 'ice'):
         variables = svars.get(realm, [])
         if not variables:
@@ -1200,21 +1199,60 @@ def compute(grid, exp, cycle, cfg):
                                    levels, stride).items():
             maps['%s/infl/%s' % (realm, k)] = v
 
-        # -- against independent gridded analyses --------------------------
-        # Every product's scores land under the OCEAN block's 'verif', the
-        # ice-realm product (OSTIA ice concentration) included: the time
-        # series, scorecard and report read one place. Only the maps are
-        # keyed by realm, because that is what decides the projection.
-        if (cfg.get('verification') or {}).get('products'):
-            ice_bkg = (exp.background(cycle, 'ice')
-                       if realm == 'ocean' and bkg is None else None)
-            scores, vmaps = lv_verif.verify(
-                grid, exp, cycle, cfg, regions,
-                surface_state(bkg, incr, ice_bkg), realm=realm)
-            if scores:
-                verif_scores.update(scores)
-            for k, v in vmaps.items():
-                maps['%s/verif/%s' % (realm, k)] = v[::stride, ::stride].astype('f4')
+    # -- against the gridded analyses --------------------------------------
+    verif_scores, vmaps, tried = verification(grid, exp, cycle, cfg, regions,
+                                              stride)
+    maps.update(vmaps)
     if verif_scores:
         res.setdefault('ocean', {})['verif'] = verif_scores
+    # Not part of the cached JSON: compute_cycle moves it to the cycle's
+    # '<cycle>_verif.json', which says what each product was scored from, so
+    # a later run can tell which products to look for again without reading
+    # the whole cache file. Recorded even when empty (nothing configured),
+    # so a product configured later is looked for in this cycle too.
+    res[VERIF_FILES_KEY] = tried
     return res, maps
+
+
+VERIF_FILES_KEY = '_verif_files'
+
+
+def verification(grid, exp, cycle, cfg, regions=None, stride=None):
+    """This experiment's scores against every configured gridded product.
+
+    Returns (scores, maps, tried): the scores as cached under the ocean
+    block's 'verif', the maps keyed '<realm>/verif/<key>', and {product:
+    file name or None} as lv_verif.verify fills it, with '' for a product of
+    a realm that has no `state_vars` and so is never scored.
+
+    Every product's scores land under the OCEAN block's 'verif', the
+    ice-realm products (ice concentration) included: the time series,
+    scorecard and report read one place. Only the maps are keyed by realm,
+    because that is what decides the projection. The background and the
+    increment are looked up as `compute` looks them up, so this is also what
+    compute_cycle.refresh_verif runs on its own, for a cached cycle that
+    gained a product file after it was computed.
+    """
+    conf = lv_verif.configured(cfg)
+    if not conf:
+        return {}, {}, {}
+    regions = grid.regions(cfg) if regions is None else regions
+    stride = int(cfg.get('map_stride', 2)) if stride is None else stride
+    svars = cfg.get('state_vars', {})
+    scores, maps, tried = {}, {}, {}
+    for realm in ('ocean', 'ice'):
+        if not svars.get(realm):
+            continue
+        incr = exp.increment(cycle, realm)
+        bkg = exp.background(cycle, realm)
+        ice_bkg = (exp.background(cycle, 'ice')
+                   if realm == 'ocean' and bkg is None else None)
+        got, vmaps = lv_verif.verify(
+            grid, exp, cycle, cfg, regions,
+            surface_state(bkg, incr, ice_bkg), realm=realm, tried=tried)
+        scores.update(got)
+        for k, v in vmaps.items():
+            maps['%s/verif/%s' % (realm, k)] = v[::stride, ::stride].astype('f4')
+    for name in conf:
+        tried.setdefault(name, '')
+    return scores, maps, tried

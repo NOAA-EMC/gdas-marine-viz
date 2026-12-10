@@ -23,15 +23,27 @@ diurnal cycle, so the 06Z and 18Z scores include a few tenths of a degree of
 it in the tropics; the cycle-to-cycle series should be read with that in
 mind, and the daily march of the score is not a DA signal.
 
-Every product is a regular lat/lon grid on -180..180, which is what
+The L4 products are regular lat/lon grids on -180..180, which is what
 `Grid.lon180` already provides, so a model point is placed in a product by
-index arithmetic rather than by interpolation: no KD-tree and no scipy (which
-is optional here). The result lands on the model grid, so the existing
-area-weighted reducers, region masks and map builders all apply unchanged.
+index arithmetic rather than by interpolation. The result lands on the model
+grid, so the existing area-weighted reducers, region masks and map builders
+all apply unchanged.
+
+The operational RTOFS nowcast (rtofs_ssh, rtofs_sss, rtofs_sst, rtofs_icec;
+`rtofs:` in the config switches on all four) is treated the same way, as one
+more gridded analysis, but it is not an L4 product: it is HYCOM's own state
+on its 1/12 degree tripolar grid, valid exactly at the cycle, and RTOFS-DA
+assimilates altimetry, satellite SST and sea-ice concentration itself, so
+none of the four is independent validation. Its points are averaged into the
+model cell whose centre is nearest (`_curvilinear_index`, a KD-tree, so these
+products alone need scipy).
 """
 
 import glob
+import hashlib
 import os
+import re
+from datetime import datetime, timedelta
 
 import numpy as np
 from netCDF4 import Dataset
@@ -106,9 +118,61 @@ PRODUCTS = {
         realm='ice'),
 }
 
+# The RTOFS nowcast, as downloaded from the HPSS run history by
+# display_diags/get_hpss_rtofs.py: <path>/YYYYMMDD/rtofs_glo_2ds_nHHH_*.nc,
+# where the day directory is the day the archive was written and holds the
+# nowcast of the day BEFORE it -- n000/n006/n012/n018 are 00/06/12/18Z of
+# that previous day (the file's own MT/Date say so, and valid_time checks
+# it). Hence {next}, the day after the cycle, and {H}, its hour.
+#
+#   curvilinear   2-D Latitude/Longitude; binned onto the model grid rather
+#                 than placed by index arithmetic
+#   valid_time    the file's MT must be the cycle, or it is not scored
+#   ice_screen    drop a cell where the same nowcast's ice concentration
+#                 (from its _ice.nc) exceeds this; open water there is
+#                 pinned near freezing in both models, which would flatter
+#                 the SST score, as OSTIA's own ice mask avoids for 'sst'
+_RTOFS = dict(lat='Latitude', lon='Longitude', idx=(0,), curvilinear=True,
+              valid_time=True)
+_RTOFS_FILE = '{next}/rtofs_glo_2ds_n0{H}_%s.nc'
+PRODUCTS.update({
+    'rtofs_ssh': dict(
+        _RTOFS, pattern=_RTOFS_FILE % 'diag', var='ssh', model_var='ave_ssh',
+        units='m', label='SSH (RTOFS)', short='RTOFS SSH',
+        # HYCOM's surface height has its own reference level, as the model's
+        # does: compared as anomalies about the shared-point mean, like ADT
+        remove_mean=True, ice_screen=0.15),
+    'rtofs_sss': dict(
+        _RTOFS, pattern=_RTOFS_FILE % 'prog', var='sss', model_var='Salt',
+        units='psu', label='SSS (RTOFS)', short='RTOFS SSS', ice_screen=0.15),
+    'rtofs_sst': dict(
+        _RTOFS, pattern=_RTOFS_FILE % 'prog', var='sst', model_var='Temp',
+        units='degC', label='SST (RTOFS)', short='RTOFS SST', ice_screen=0.15),
+    # ice_coverage is 0 over open water and finite on every ocean point, so
+    # water and ice are both kept, as for OSTIA's icec
+    'rtofs_icec': dict(
+        _RTOFS, pattern=_RTOFS_FILE % 'ice', var='ice_coverage',
+        model_var='aice_h', units='fraction',
+        label='Sea-ice concentration (RTOFS)', short='RTOFS ICEC',
+        realm='ice'),
+})
+
+# A config entry naming a group switches on every product in it, all from
+# the one directory; a product named on its own as well takes its own entry.
+GROUPS = {'rtofs': ('rtofs_ssh', 'rtofs_sss', 'rtofs_sst', 'rtofs_icec')}
+
+
+class ProductTimeError(ValueError):
+    """A product file whose own valid time is not the cycle it was found for."""
+
 
 def product_realm(name):
     return PRODUCTS.get(name, {}).get('realm', 'ocean')
+
+
+def short_label(name):
+    """The product's name in menus, captions and colour-bar labels."""
+    return PRODUCTS.get(name, {}).get('short') or name.upper()
 
 
 STATES = ('bkg', 'ana')
@@ -123,13 +187,27 @@ def configured(cfg):
     with `path` and an optional `pattern` (one glob or a list tried in
     order), for an archive that names its files differently from the default
     in PRODUCTS.
+
+    A GROUPS name (`rtofs`) switches on every product of the group from the
+    one directory; a `pattern` given there applies to none of them, since
+    they are different files. Listed in PRODUCTS order, whatever the order
+    in the config.
     """
+    entries = (cfg.get('verification') or {}).get('products') or {}
+    expanded = {}
+    for name, entry in entries.items():
+        for member in GROUPS.get(name, ()):
+            if member not in entries:
+                path = (entry if isinstance(entry, str)
+                        else (entry or {}).get('path'))
+                expanded[member] = path
+        if name not in GROUPS:
+            expanded[name] = entry
     out = {}
-    for name, entry in ((cfg.get('verification') or {}).get('products')
-                        or {}).items():
-        spec = PRODUCTS.get(name)
-        if spec is None:
+    for name in PRODUCTS:
+        if name not in expanded:
             continue
+        spec, entry = PRODUCTS[name], expanded[name]
         if isinstance(entry, str):
             entry = {'path': entry}
         path = (entry or {}).get('path')
@@ -141,13 +219,21 @@ def configured(cfg):
 
 
 def product_path(cfg, name, cycle):
-    """The product file for this cycle's day, or None."""
+    """The product file for this cycle's day, or None.
+
+    Patterns may use {Y}, {m}, {Ymd} (the cycle's day), {next} (the day
+    after it) and {H} (the cycle's hour).
+    """
     e = configured(cfg).get(name)
     if e is None:
         return None
     pats = e['pattern']
+    nxt = (datetime.strptime(cycle[:8], '%Y%m%d')
+           + timedelta(days=1)).strftime('%Y%m%d')
+    hour = cycle[8:10] or '00'
     for pat in pats if isinstance(pats, (list, tuple)) else [pats]:
-        pat = pat.format(Y=cycle[:4], m=cycle[4:6], Ymd=cycle[:8])
+        pat = pat.format(Y=cycle[:4], m=cycle[4:6], Ymd=cycle[:8],
+                         next=nxt, H=hour)
         hits = sorted(glob.glob(os.path.join(e['path'], pat)))
         if hits:
             return hits[0]
@@ -274,8 +360,157 @@ def _read(ds, name, idx):
     return np.ma.filled(a.astype('f8'), np.nan)
 
 
-def load_product(grid, path, spec):
-    """Product value, its error estimate and its valid mask, on the model grid."""
+# {(model grid digest, product grid digest): flat index of each product point
+# into the flattened model grid, -1 where none}. One build per process, which
+# a worker then reuses for every cycle and product it scores.
+_INDEX = {}
+# no model cell centre within this of a product point: the point is outside
+# the model grid (a quarter-degree cell's centre is never more than ~0.2 deg
+# from a point inside it)
+_MAX_DIST_DEG = 1.0
+
+
+def _digest(*arrays):
+    h = hashlib.sha1()
+    for a in arrays:
+        a = np.ascontiguousarray(a)
+        h.update(str((a.shape, a.dtype.str)).encode())
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def _unit_xyz(lat, lon):
+    la, lo = np.deg2rad(lat).ravel(), np.deg2rad(lon).ravel()
+    c = np.cos(la)
+    return np.stack([c * np.cos(lo), c * np.sin(lo), np.sin(la)], axis=-1)
+
+
+def _curvilinear_index(grid, lat, lon):
+    """For each product point, the model cell whose centre is nearest.
+
+    Nearest on the sphere (as unit vectors), so any longitude convention and
+    the tripolar caps of both grids need no special handling. A product finer
+    than the model (RTOFS has ~9 points per quarter-degree cell) is then
+    averaged within each cell -- the same purpose `_window` serves for the
+    regular products.
+    """
+    key = (_digest(grid.lat, grid.lon), _digest(lat, lon))
+    if key not in _INDEX:
+        try:
+            from scipy.spatial import cKDTree
+        except ImportError:
+            raise RuntimeError('a curvilinear product (RTOFS) needs scipy '
+                               'for its KD-tree; it is not installed')
+        tree = cKDTree(_unit_xyz(grid.lat, grid.lon))
+        n = int(np.prod(grid.shape))
+        bound = 2.0 * np.sin(np.deg2rad(_MAX_DIST_DEG) / 2.0)   # chord
+        flat_lat, flat_lon = np.ravel(lat), np.ravel(lon)
+        out = np.empty(flat_lat.size, dtype='i4')
+        step = 2000000          # bounds the query's temporaries (~200 MB)
+        for s in range(0, flat_lat.size, step):
+            _d, i = tree.query(_unit_xyz(flat_lat[s:s + step],
+                                         flat_lon[s:s + step]),
+                               distance_upper_bound=bound)
+            out[s:s + step] = np.where(i < n, i, -1)
+        _INDEX.clear()          # one grid pair per run; never accumulate
+        _INDEX[key] = out
+    return _INDEX[key]
+
+
+def _bin_mean(grid, index, values):
+    """Mean of the product points that fall in each model cell, and their
+    count; NaN where a cell has none."""
+    v = np.asarray(values, dtype='f8').ravel()
+    ok = (index >= 0) & np.isfinite(v)
+    n = int(np.prod(grid.shape))
+    cnt = np.bincount(index[ok], minlength=n)
+    tot = np.bincount(index[ok], weights=v[ok], minlength=n)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        mean = np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
+    return mean.reshape(grid.shape), cnt.reshape(grid.shape)
+
+
+def _prog_sibling(path):
+    """The same RTOFS nowcast's prog file."""
+    head, tail = os.path.split(path)
+    return os.path.join(head, re.sub(r'_(diag|prog|ice)\.nc$', '_prog.nc',
+                                     tail))
+
+
+def _check_valid_time(ds, path, cycle):
+    """RTOFS files carry MT in days since 1900-12-31 00Z; refuse a file
+    valid at any other time than the cycle, which a wrong day-directory
+    convention would otherwise score silently six or 24 hours off.
+
+    The _ice.nc files never set it (MT 0, Date 19001230 in every one seen,
+    though the field itself changes from hour to hour), so for a file with
+    no time of its own the same nowcast's _prog.nc vouches for it.
+    """
+    if 'MT' not in ds.variables:
+        raise ProductTimeError('%s: no MT variable to check its valid time'
+                               % path)
+    mt = float(np.ravel(ds['MT'][:])[0])
+    if mt <= 0:
+        prog = _prog_sibling(path)
+        if prog == path or not os.path.exists(prog):
+            raise ProductTimeError('%s has no valid time of its own (MT %g) '
+                                   'and no %s to take it from'
+                                   % (path, mt, os.path.basename(prog)))
+        with Dataset(prog) as sib:
+            _check_valid_time(sib, prog, cycle)
+        return
+    valid = datetime(1900, 12, 31) + timedelta(days=mt)
+    want = datetime.strptime(cycle[:10], '%Y%m%d%H')
+    if abs((valid - want).total_seconds()) > 60:
+        raise ProductTimeError('%s is valid at %s, not at the cycle %s'
+                               % (path, valid.strftime('%Y%m%d%H'), cycle))
+
+
+def _ice_sibling(path):
+    """The same RTOFS nowcast's ice file."""
+    head, tail = os.path.split(path)
+    return os.path.join(head, re.sub(r'_(diag|prog|ice)\.nc$', '_ice.nc',
+                                     tail))
+
+
+def _load_curvilinear(grid, path, spec, cycle=None):
+    with Dataset(path) as ds:
+        if cycle and spec.get('valid_time'):
+            _check_valid_time(ds, path, cycle)
+        lat = np.asarray(ds[spec['lat']][:], dtype='f8')
+        lon = np.asarray(ds[spec['lon']][:], dtype='f8')
+        raw = _read(ds, spec['var'], spec['idx'])
+    if raw.shape != lat.shape:
+        raise ValueError('%s: %s is %s on a %s grid'
+                         % (path, spec['var'], raw.shape, lat.shape))
+    index = _curvilinear_index(grid, lat, lon)
+    val, _cnt = _bin_mean(grid, index, raw)
+    keep = np.isfinite(val)
+    if spec.get('ice_screen') is not None:
+        ice_path = _ice_sibling(path)
+        if os.path.exists(ice_path):
+            with Dataset(ice_path) as ds:
+                ice = _read(ds, 'ice_coverage', spec['idx'])
+            if ice.shape == raw.shape:
+                icem, _ = _bin_mean(grid, index, ice)
+                keep &= ~(np.isfinite(icem) & (icem > spec['ice_screen']))
+            else:
+                print('  ! %s: ice field shape %s differs from %s; not '
+                      'screened for ice' % (ice_path, ice.shape, raw.shape))
+        else:
+            print('  ! %s: no %s to screen ice-covered points with'
+                  % (path, os.path.basename(ice_path)))
+    return val + spec.get('offset', 0.0), None, keep
+
+
+def load_product(grid, path, spec, cycle=None):
+    """Product value, its error estimate and its valid mask, on the model grid.
+
+    ``cycle`` is needed only by a product that checks its file's own valid
+    time (RTOFS); it raises ProductTimeError when that is not the cycle.
+    """
+    if spec.get('curvilinear'):
+        return _load_curvilinear(grid, path, spec, cycle)
     with Dataset(path) as ds:
         lat, lon = _axis(ds, spec['lat']), _axis(ds, spec['lon'])
         half = _window(grid, lon)
@@ -326,14 +561,19 @@ def _stats(grid, diff, sel, err=None):
     return out
 
 
-def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean'):
+def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean',
+           tried=None):
     """Score this experiment's background and analysis against each product
     on ``realm`` (PRODUCTS[...]['realm'], ocean unless said otherwise).
 
     ``model_level`` is a callable (variable, state) -> 2-D field or None, so
     this module does not need to know how a state is assembled.
 
-    Returns {product: {state: {region: {...}}}} and the maps.
+    Returns {product: {state: {region: {...}}}} and the maps. ``tried``, if
+    given, is filled with {product: file name} for every product of this
+    realm it looked for: None where no file resolved (so a later run may
+    find one -- see compute_cycle.verif_stale), the reason where the file was
+    refused.
 
     Three map kinds per product, all carrying the same treatment the score
     does -- masked to the shared valid points, and for ADT with the mean
@@ -349,11 +589,13 @@ def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean'):
     ramp, so the difference is the only place the error is legible.
     """
     scores, maps = {}, {}
+    tried = {} if tried is None else tried
     for name, entry in configured(cfg).items():
         spec = PRODUCTS.get(name)
         if spec is not None and spec.get('realm', 'ocean') != realm:
             continue
         path = product_path(cfg, name, cycle)
+        tried[name] = os.path.basename(path) if path else None
         if spec is None or path is None:
             # Say so. A configured product that resolves to nothing used to be
             # skipped in silence, so the report simply came out without the
@@ -365,7 +607,12 @@ def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean'):
         if spec.get('interp_time'):
             obs, err, keep = load_product_in_time(grid, cfg, name, cycle, spec)
         else:
-            obs, err, keep = load_product(grid, path, spec)
+            try:
+                obs, err, keep = load_product(grid, path, spec, cycle)
+            except ProductTimeError as exc:
+                print('  ! verification %s: %s -- not scored' % (name, exc))
+                tried[name] = 'refused: %s' % exc
+                continue
         per_state = {}
         for state in STATES:
             fld = model_level(spec['model_var'], state)
