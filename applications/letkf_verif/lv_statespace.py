@@ -1256,3 +1256,18 @@ def verification(grid, exp, cycle, cfg, regions=None, stride=None):
     for name in conf:
         tried.setdefault(name, '')
     return scores, maps, tried
+
+
+def rtofs_verification(grid, cycle, cfg, regions=None, stride=None):
+    """The RTOFS nowcast's scores against every configured product, shaped
+    as verification()'s are for an experiment: cached as the pseudo-
+    experiment lv_verif.RTOFS, so the report draws it beside the experiments.
+    Empty when `rtofs:` is not configured."""
+    if not lv_verif.rtofs_products(cfg):
+        return {}, {}, {}
+    regions = grid.regions(cfg) if regions is None else regions
+    stride = int(cfg.get('map_stride', 2)) if stride is None else stride
+    scores, maps, tried = lv_verif.verify_rtofs(grid, cycle, cfg, regions)
+    return (scores,
+            {k: v[::stride, ::stride].astype('f4') for k, v in maps.items()},
+            tried)

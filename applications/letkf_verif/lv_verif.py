@@ -29,14 +29,17 @@ index arithmetic rather than by interpolation. The result lands on the model
 grid, so the existing area-weighted reducers, region masks and map builders
 all apply unchanged.
 
-The operational RTOFS nowcast (rtofs_ssh, rtofs_sss, rtofs_sst, rtofs_icec;
-`rtofs:` in the config switches on all four) is treated the same way, as one
-more gridded analysis, but it is not an L4 product: it is HYCOM's own state
-on its 1/12 degree tripolar grid, valid exactly at the cycle, and RTOFS-DA
-assimilates altimetry, satellite SST and sea-ice concentration itself, so
-none of the four is independent validation. Its points are averaged into the
-model cell whose centre is nearest (`_curvilinear_index`, a KD-tree, so these
-products alone need scipy).
+The operational RTOFS nowcast (`rtofs:` in the config) is scored the same
+way, as one more SYSTEM beside the experiments rather than as a reference:
+its surface height, salinity, temperature and ice concentration against the
+same L4 products, so the report can show whether the experiments fit them
+better or worse than the operational system does. It is HYCOM's state on its
+1/12 degree tripolar grid, valid exactly at the cycle; its points are
+averaged into the model cell whose centre is nearest (`_curvilinear_index`,
+a KD-tree, so RTOFS alone needs scipy), and it is then scored by the very
+code that scores an experiment (`_score`). It is cached as the pseudo-
+experiment RTOFS, with one state: a nowcast has no background, and it is
+kept under 'ana' because it is an analysis.
 """
 
 import glob
@@ -125,41 +128,34 @@ PRODUCTS = {
 # that previous day (the file's own MT/Date say so, and valid_time checks
 # it). Hence {next}, the day after the cycle, and {H}, its hour.
 #
+# Configured as `rtofs: <dir>` among `verification: products:`, though it is
+# not a product: it is scored against them. Keyed by the L4 product each
+# field is scored against; SSH goes against ADT with the mean removed, as
+# the model's does (PRODUCTS['adt']['remove_mean']).
+#
 #   curvilinear   2-D Latitude/Longitude; binned onto the model grid rather
 #                 than placed by index arithmetic
 #   valid_time    the file's MT must be the cycle, or it is not scored
-#   ice_screen    drop a cell where the same nowcast's ice concentration
-#                 (from its _ice.nc) exceeds this; open water there is
-#                 pinned near freezing in both models, which would flatter
-#                 the SST score, as OSTIA's own ice mask avoids for 'sst'
+RTOFS = 'RTOFS'                      # its name in the cache, maps and legends
+RTOFS_LABEL = 'RTOFS nowcast'
+RTOFS_STATE = 'ana'
+# Only the 00Z nowcast is scored. Each archived day is one 24-h nowcast run
+# that starts from that day's analysis at 00Z; 06/12/18Z are the same run
+# carried forward by the model, so their error grows through the day and
+# drops back at the next 00Z -- a daily sawtooth that is the run's drift,
+# not skill. 00Z alone is the analysis-to-analysis comparison.
+RTOFS_HOURS = ('00',)
 _RTOFS = dict(lat='Latitude', lon='Longitude', idx=(0,), curvilinear=True,
               valid_time=True)
 _RTOFS_FILE = '{next}/rtofs_glo_2ds_n0{H}_%s.nc'
-PRODUCTS.update({
-    'rtofs_ssh': dict(
-        _RTOFS, pattern=_RTOFS_FILE % 'diag', var='ssh', model_var='ave_ssh',
-        units='m', label='SSH (RTOFS)', short='RTOFS SSH',
-        # HYCOM's surface height has its own reference level, as the model's
-        # does: compared as anomalies about the shared-point mean, like ADT
-        remove_mean=True, ice_screen=0.15),
-    'rtofs_sss': dict(
-        _RTOFS, pattern=_RTOFS_FILE % 'prog', var='sss', model_var='Salt',
-        units='psu', label='SSS (RTOFS)', short='RTOFS SSS', ice_screen=0.15),
-    'rtofs_sst': dict(
-        _RTOFS, pattern=_RTOFS_FILE % 'prog', var='sst', model_var='Temp',
-        units='degC', label='SST (RTOFS)', short='RTOFS SST', ice_screen=0.15),
-    # ice_coverage is 0 over open water and finite on every ocean point, so
-    # water and ice are both kept, as for OSTIA's icec
-    'rtofs_icec': dict(
-        _RTOFS, pattern=_RTOFS_FILE % 'ice', var='ice_coverage',
-        model_var='aice_h', units='fraction',
-        label='Sea-ice concentration (RTOFS)', short='RTOFS ICEC',
-        realm='ice'),
-})
-
-# A config entry naming a group switches on every product in it, all from
-# the one directory; a product named on its own as well takes its own entry.
-GROUPS = {'rtofs': ('rtofs_ssh', 'rtofs_sss', 'rtofs_sst', 'rtofs_icec')}
+RTOFS_FIELDS = {
+    'adt': dict(_RTOFS, pattern=_RTOFS_FILE % 'diag', var='ssh'),
+    'sss': dict(_RTOFS, pattern=_RTOFS_FILE % 'prog', var='sss'),
+    'sst': dict(_RTOFS, pattern=_RTOFS_FILE % 'prog', var='sst'),
+    # 0 over open water and finite on every ocean point, so the product's
+    # own mask alone decides, as it does for the model's aice_h
+    'icec': dict(_RTOFS, pattern=_RTOFS_FILE % 'ice', var='ice_coverage'),
+}
 
 
 class ProductTimeError(ValueError):
@@ -186,28 +182,15 @@ def configured(cfg):
     archives and share no common root. A product may instead give a mapping
     with `path` and an optional `pattern` (one glob or a list tried in
     order), for an archive that names its files differently from the default
-    in PRODUCTS.
-
-    A GROUPS name (`rtofs`) switches on every product of the group from the
-    one directory; a `pattern` given there applies to none of them, since
-    they are different files. Listed in PRODUCTS order, whatever the order
-    in the config.
+    in PRODUCTS. Listed in PRODUCTS order, whatever the order in the config.
+    The `rtofs` entry is not a product and is not listed: see rtofs_dir.
     """
     entries = (cfg.get('verification') or {}).get('products') or {}
-    expanded = {}
-    for name, entry in entries.items():
-        for member in GROUPS.get(name, ()):
-            if member not in entries:
-                path = (entry if isinstance(entry, str)
-                        else (entry or {}).get('path'))
-                expanded[member] = path
-        if name not in GROUPS:
-            expanded[name] = entry
     out = {}
     for name in PRODUCTS:
-        if name not in expanded:
+        if name not in entries:
             continue
-        spec, entry = PRODUCTS[name], expanded[name]
+        spec, entry = PRODUCTS[name], entries[name]
         if isinstance(entry, str):
             entry = {'path': entry}
         path = (entry or {}).get('path')
@@ -227,17 +210,49 @@ def product_path(cfg, name, cycle):
     e = configured(cfg).get(name)
     if e is None:
         return None
-    pats = e['pattern']
+    return _resolve(e['path'], e['pattern'], cycle)
+
+
+def _resolve(path, pats, cycle):
     nxt = (datetime.strptime(cycle[:8], '%Y%m%d')
            + timedelta(days=1)).strftime('%Y%m%d')
     hour = cycle[8:10] or '00'
     for pat in pats if isinstance(pats, (list, tuple)) else [pats]:
         pat = pat.format(Y=cycle[:4], m=cycle[4:6], Ymd=cycle[:8],
                          next=nxt, H=hour)
-        hits = sorted(glob.glob(os.path.join(e['path'], pat)))
+        hits = sorted(glob.glob(os.path.join(path, pat)))
         if hits:
             return hits[0]
     return None
+
+
+def rtofs_dir(cfg):
+    """The RTOFS download directory, from `rtofs:` among the products (a
+    path, or a mapping with `path`), or None when RTOFS is not configured."""
+    entry = ((cfg.get('verification') or {}).get('products') or {}).get('rtofs')
+    path = entry if isinstance(entry, str) else (entry or {}).get('path')
+    return path or None
+
+
+def rtofs_scored_at(cycle):
+    """Whether the RTOFS nowcast is scored at this cycle (see RTOFS_HOURS)."""
+    return (cycle[8:10] or '00') in RTOFS_HOURS
+
+
+def rtofs_products(cfg):
+    """The configured products RTOFS is scored against, in PRODUCTS order."""
+    if rtofs_dir(cfg) is None:
+        return []
+    return [p for p in configured(cfg) if p in RTOFS_FIELDS]
+
+
+def rtofs_path(cfg, prod, cycle):
+    """The RTOFS file valid at this cycle holding the field scored against
+    `prod`, or None."""
+    d = rtofs_dir(cfg)
+    if d is None or prod not in RTOFS_FIELDS:
+        return None
+    return _resolve(d, RTOFS_FIELDS[prod]['pattern'], cycle)
 
 
 def product_paths_in_time(cfg, name, cycle):
@@ -466,13 +481,6 @@ def _check_valid_time(ds, path, cycle):
                                % (path, valid.strftime('%Y%m%d%H'), cycle))
 
 
-def _ice_sibling(path):
-    """The same RTOFS nowcast's ice file."""
-    head, tail = os.path.split(path)
-    return os.path.join(head, re.sub(r'_(diag|prog|ice)\.nc$', '_ice.nc',
-                                     tail))
-
-
 def _load_curvilinear(grid, path, spec, cycle=None):
     with Dataset(path) as ds:
         if cycle and spec.get('valid_time'):
@@ -485,22 +493,7 @@ def _load_curvilinear(grid, path, spec, cycle=None):
                          % (path, spec['var'], raw.shape, lat.shape))
     index = _curvilinear_index(grid, lat, lon)
     val, _cnt = _bin_mean(grid, index, raw)
-    keep = np.isfinite(val)
-    if spec.get('ice_screen') is not None:
-        ice_path = _ice_sibling(path)
-        if os.path.exists(ice_path):
-            with Dataset(ice_path) as ds:
-                ice = _read(ds, 'ice_coverage', spec['idx'])
-            if ice.shape == raw.shape:
-                icem, _ = _bin_mean(grid, index, ice)
-                keep &= ~(np.isfinite(icem) & (icem > spec['ice_screen']))
-            else:
-                print('  ! %s: ice field shape %s differs from %s; not '
-                      'screened for ice' % (ice_path, ice.shape, raw.shape))
-        else:
-            print('  ! %s: no %s to screen ice-covered points with'
-                  % (path, os.path.basename(ice_path)))
-    return val + spec.get('offset', 0.0), None, keep
+    return val + spec.get('offset', 0.0), None, np.isfinite(val)
 
 
 def load_product(grid, path, spec, cycle=None):
@@ -591,48 +584,22 @@ def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean',
     scores, maps = {}, {}
     tried = {} if tried is None else tried
     for name, entry in configured(cfg).items():
-        spec = PRODUCTS.get(name)
-        if spec is not None and spec.get('realm', 'ocean') != realm:
+        spec = PRODUCTS[name]
+        if spec.get('realm', 'ocean') != realm:
             continue
-        path = product_path(cfg, name, cycle)
-        tried[name] = os.path.basename(path) if path else None
-        if spec is None or path is None:
-            # Say so. A configured product that resolves to nothing used to be
-            # skipped in silence, so the report simply came out without the
-            # section and the mistake -- usually a path that does not exist --
-            # was only discovered by noticing an absent figure.
-            print('  ! verification %s: no file for %s under %s (pattern %s)'
-                  % (name, cycle, entry['path'], entry['pattern']))
+        ref = _reference(grid, cfg, name, entry, cycle, tried)
+        if ref is None:
             continue
-        if spec.get('interp_time'):
-            obs, err, keep = load_product_in_time(grid, cfg, name, cycle, spec)
-        else:
-            try:
-                obs, err, keep = load_product(grid, path, spec, cycle)
-            except ProductTimeError as exc:
-                print('  ! verification %s: %s -- not scored' % (name, exc))
-                tried[name] = 'refused: %s' % exc
-                continue
+        path, obs, err, keep = ref
         per_state = {}
         for state in STATES:
-            fld = model_level(spec['model_var'], state)
-            if fld is None:
+            got = _score(grid, model_level(spec['model_var'], state),
+                         obs, err, keep, spec, regions)
+            if got is None:
                 continue
-            sel = grid.mask & keep & np.isfinite(fld)
-            if not np.any(sel):
-                continue
-            if spec.get('remove_mean'):
-                # Both means over the SHARED points. ADT is only ~66% finite,
-                # and its mean over its own domain (+0.300 m here) differs from
-                # its mean over the points the model also has (+0.569 m) by
-                # more than half the signal being measured.
-                fld = fld - grid.wmean(fld, sel)
-                obs_s = obs - grid.wmean(obs, sel)
-            else:
-                obs_s = obs
-            diff = fld - obs_s
-            maps['%s_%s_k0' % (name, state)] = np.where(sel, fld, np.nan)
-            maps['%s_%s_diff_k0' % (name, state)] = np.where(sel, diff, np.nan)
+            per_state[state], fld, diff, obs_s = got
+            maps['%s_%s_k0' % (name, state)] = fld
+            maps['%s_%s_diff_k0' % (name, state)] = diff
             # The product is one field, not one per state. Keep the LAST
             # state's version rather than setdefault's first: the two differ
             # only where one state has a value the other lacks, and for ADT in
@@ -640,11 +607,104 @@ def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean',
             # made the panel silently experiment-dependent. Either way it is
             # the product masked to the points actually compared, which is
             # what the figure caption says.
-            maps['%s_obs_k0' % name] = np.where(sel, obs_s, np.nan)
-            per_state[state] = {r: s for r, s in
-                                ((r, _stats(grid, diff, sel & m, err))
-                                 for r, m in regions.items()) if s}
+            maps['%s_obs_k0' % name] = obs_s
         if per_state:
             scores[name] = per_state
             scores[name]['file'] = os.path.basename(path)
     return scores, maps
+
+
+def verify_rtofs(grid, cycle, cfg, regions):
+    """Score the RTOFS nowcast against each configured product, exactly as
+    `verify` scores an experiment's analysis.
+
+    Returns (scores, maps, tried) shaped as an experiment's: scores
+    {product: {'ana': {region: {...}}, 'file': product file, 'rtofs_file':
+    RTOFS file}}, maps keyed '<realm>/verif/<product>_ana[_diff]_k0' (the
+    product itself is not repeated: each experiment caches it), and tried
+    {product: RTOFS file name, None where it or the product's file did not
+    resolve, so a later run looks again, or the reason it was refused}.
+    """
+    scores, maps, tried = {}, {}, {}
+    if not rtofs_scored_at(cycle):
+        return scores, maps, tried
+    conf = configured(cfg)
+    for name in rtofs_products(cfg):
+        spec, rspec = PRODUCTS[name], RTOFS_FIELDS[name]
+        rpath = rtofs_path(cfg, name, cycle)
+        if rpath is None:
+            tried[name] = None
+            print('  ! verification %s: no RTOFS nowcast for %s under %s'
+                  % (name, cycle, rtofs_dir(cfg)))
+            continue
+        try:
+            fld, _e, _k = load_product(grid, rpath, rspec, cycle)
+        except ProductTimeError as exc:
+            print('  ! verification %s: %s -- RTOFS not scored' % (name, exc))
+            tried[name] = 'refused: %s' % exc
+            continue
+        ref = _reference(grid, cfg, name, conf[name], cycle, {})
+        if ref is None:
+            tried[name] = None
+            continue
+        path, obs, err, keep = ref
+        tried[name] = os.path.basename(rpath)
+        got = _score(grid, fld, obs, err, keep, spec, regions)
+        if got is None:
+            continue
+        stats, fmap, dmap, _obs = got
+        realm = spec.get('realm', 'ocean')
+        maps['%s/verif/%s_%s_k0' % (realm, name, RTOFS_STATE)] = fmap
+        maps['%s/verif/%s_%s_diff_k0' % (realm, name, RTOFS_STATE)] = dmap
+        scores[name] = {RTOFS_STATE: stats, 'file': os.path.basename(path),
+                        'rtofs_file': os.path.basename(rpath)}
+    return scores, maps, tried
+
+
+def _reference(grid, cfg, name, entry, cycle, tried):
+    """(path, value, error, valid mask) of a product at this cycle, or None;
+    records in ``tried`` the file it resolved to or why it has none."""
+    spec = PRODUCTS[name]
+    path = product_path(cfg, name, cycle)
+    tried[name] = os.path.basename(path) if path else None
+    if path is None:
+        # Say so. A configured product that resolves to nothing used to be
+        # skipped in silence, so the report simply came out without the
+        # section and the mistake -- usually a path that does not exist --
+        # was only discovered by noticing an absent figure.
+        print('  ! verification %s: no file for %s under %s (pattern %s)'
+              % (name, cycle, entry['path'], entry['pattern']))
+        return None
+    if spec.get('interp_time'):
+        return (path,) + tuple(load_product_in_time(grid, cfg, name, cycle,
+                                                    spec))
+    try:
+        return (path,) + tuple(load_product(grid, path, spec, cycle))
+    except ProductTimeError as exc:
+        print('  ! verification %s: %s -- not scored' % (name, exc))
+        tried[name] = 'refused: %s' % exc
+        return None
+
+
+def _score(grid, fld, obs, err, keep, spec, regions):
+    """One field against one product: ({region: stats}, field map, field-
+    minus-product map, product map), each masked to the shared valid points
+    and, for a remove_mean product, as anomalies; None where none are
+    shared."""
+    if fld is None:
+        return None
+    sel = grid.mask & keep & np.isfinite(fld)
+    if not np.any(sel):
+        return None
+    if spec.get('remove_mean'):
+        # Both means over the SHARED points. ADT is only ~66% finite,
+        # and its mean over its own domain (+0.300 m here) differs from
+        # its mean over the points the model also has (+0.569 m) by
+        # more than half the signal being measured.
+        fld = fld - grid.wmean(fld, sel)
+        obs = obs - grid.wmean(obs, sel)
+    diff = fld - obs
+    stats = {r: s for r, s in ((r, _stats(grid, diff, sel & m, err))
+                               for r, m in regions.items()) if s}
+    return (stats, np.where(sel, fld, np.nan), np.where(sel, diff, np.nan),
+            np.where(sel, obs, np.nan))

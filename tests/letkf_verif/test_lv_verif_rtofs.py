@@ -1,5 +1,6 @@
-"""Tests for the RTOFS nowcast as a gridded verification product, and for
-rescoring a cached cycle when a product file turns up after it was cached.
+"""Tests for scoring the RTOFS nowcast against the gridded products beside
+the experiments, and for rescoring a cached cycle when a product file turns
+up after it was cached.
 
 Runs without scipy (as CI does): the KD-tree index is replaced by a stub
 except in the one test that needs the real thing.
@@ -27,24 +28,20 @@ def rtofs_cfg(path):
 # configuration and file location
 # --------------------------------------------------------------------------
 
-def test_rtofs_group_switches_on_all_four_in_product_order():
-    got = V.configured({'verification': {'products': {
-        'rtofs': '/data/rtofs', 'sst': '/data/ostia'}}})
-    assert list(got) == ['sst', 'rtofs_ssh', 'rtofs_sss', 'rtofs_sst',
-                         'rtofs_icec']
-    assert got['rtofs_sst']['path'] == '/data/rtofs'
-    assert got['rtofs_sst']['pattern'] == V.PRODUCTS['rtofs_sst']['pattern']
+def test_rtofs_is_not_a_product_but_is_scored_against_them():
+    cfg = {'verification': {'products': {
+        'rtofs': '/data/rtofs', 'sst': '/data/ostia', 'adt': '/data/adt'}}}
+    assert list(V.configured(cfg)) == ['adt', 'sst']
+    assert V.rtofs_dir(cfg) == '/data/rtofs'
+    assert V.rtofs_products(cfg) == ['adt', 'sst']
 
 
-def test_a_product_named_on_its_own_overrides_its_group():
-    got = V.configured({'verification': {'products': {
-        'rtofs': '/data/rtofs', 'rtofs_ssh': {'path': '/elsewhere'}}}})
-    assert got['rtofs_ssh']['path'] == '/elsewhere'
-    assert got['rtofs_sss']['path'] == '/data/rtofs'
-
-
-def test_a_group_without_a_path_switches_nothing_on():
-    assert V.configured({'verification': {'products': {'rtofs': None}}}) == {}
+def test_rtofs_takes_a_mapping_and_nothing_without_a_path():
+    assert V.rtofs_dir({'verification': {'products': {
+        'rtofs': {'path': '/r'}}}}) == '/r'
+    cfg = {'verification': {'products': {'rtofs': None, 'sst': '/o'}}}
+    assert V.rtofs_dir(cfg) is None
+    assert V.rtofs_products(cfg) == []
 
 
 @pytest.mark.parametrize('cycle,day,hour', [
@@ -58,13 +55,9 @@ def test_rtofs_file_is_in_the_next_days_directory(tmp_path, cycle, day, hour):
     d.mkdir()
     f = d / ('rtofs_glo_2ds_%s_prog.nc' % hour)
     f.write_bytes(b'')
-    assert V.product_path(rtofs_cfg(tmp_path), 'rtofs_sst', cycle) == str(f)
-    assert V.product_path(rtofs_cfg(tmp_path), 'rtofs_ssh', cycle) is None
-
-
-def test_short_label():
-    assert V.short_label('rtofs_sst') == 'RTOFS SST'
-    assert V.short_label('adt') == 'ADT'
+    assert V.rtofs_path(rtofs_cfg(tmp_path), 'sst', cycle) == str(f)
+    assert V.rtofs_path(rtofs_cfg(tmp_path), 'sss', cycle) == str(f)
+    assert V.rtofs_path(rtofs_cfg(tmp_path), 'adt', cycle) is None
 
 
 # --------------------------------------------------------------------------
@@ -106,7 +99,7 @@ def write_rtofs(path, cycle, var, values, lat, lon, mt=None):
 @pytest.fixture
 def rtofs_day(tmp_path, monkeypatch):
     """A 2x4 RTOFS grid whose point pairs fall in the 2x2 model cells, with
-    the stub index saying so, and the nowcast of 2026-01-01 12Z."""
+    the stub index saying so, and the nowcast of 2026-01-01 00Z."""
     lat = np.array([[0, 0, 0, 0], [1, 1, 1, 1]], 'f4')
     lon = np.array([[10, 10, 11, 11], [10, 10, 11, 11]], 'f4')
     index = np.array([0, 0, 1, 1, 2, 2, 3, 3])
@@ -115,47 +108,109 @@ def rtofs_day(tmp_path, monkeypatch):
     d.mkdir()
     sst = np.array([[10, 12, 20, np.nan], [-1.8, -1.8, 5, 7]], 'f8')
     ice = np.array([[0, 0, 0, 0], [0.9, 0.9, 0.1, 0.0]], 'f8')
-    write_rtofs(d / 'rtofs_glo_2ds_n012_prog.nc', '2026010112', 'sst',
+    write_rtofs(d / 'rtofs_glo_2ds_n000_prog.nc', '2026010100', 'sst',
                 sst, lat, lon)
     # as in the real archive: the ice file never sets its own time
-    write_rtofs(d / 'rtofs_glo_2ds_n012_ice.nc', '2026010112',
+    write_rtofs(d / 'rtofs_glo_2ds_n000_ice.nc', '2026010100',
                 'ice_coverage', ice, lat, lon, mt=0.0)
     return tmp_path
 
 
-def test_rtofs_sst_is_binned_and_screened_for_ice(rtofs_day):
-    path = V.product_path(rtofs_cfg(rtofs_day), 'rtofs_sst', '2026010112')
-    val, err, keep = V.load_product(grid2x2(), path, V.PRODUCTS['rtofs_sst'],
-                                    '2026010112')
+def test_rtofs_sst_is_binned_onto_the_model_cells(rtofs_day):
+    path = V.rtofs_path(rtofs_cfg(rtofs_day), 'sst', '2026010100')
+    val, err, keep = V.load_product(grid2x2(), path, V.RTOFS_FIELDS['sst'],
+                                    '2026010100')
     assert err is None
     np.testing.assert_allclose(val, [[11.0, 20.0], [-1.8, 6.0]])
-    # the cell under 0.9 ice is dropped from the SST score
-    assert keep.tolist() == [[True, True], [False, True]]
+    # no ice screen of its own: the product's mask decides, as for a model
+    assert keep.all()
 
 
 def test_rtofs_ice_keeps_open_water(rtofs_day):
-    path = V.product_path(rtofs_cfg(rtofs_day), 'rtofs_icec', '2026010112')
-    val, _err, keep = V.load_product(grid2x2(), path,
-                                     V.PRODUCTS['rtofs_icec'], '2026010112')
+    path = V.rtofs_path(rtofs_cfg(rtofs_day), 'icec', '2026010100')
+    val, _err, keep = V.load_product(grid2x2(), path, V.RTOFS_FIELDS['icec'],
+                                     '2026010100')
     np.testing.assert_allclose(val, [[0.0, 0.0], [0.9, 0.05]])
     assert keep.all()
 
 
 def test_an_ice_file_without_a_time_takes_its_prog_files(rtofs_day):
-    path = V.product_path(rtofs_cfg(rtofs_day), 'rtofs_icec', '2026010112')
-    with pytest.raises(V.ProductTimeError, match='valid at 2026010112'):
-        V.load_product(grid2x2(), path, V.PRODUCTS['rtofs_icec'],
-                       '2026010118')
+    path = V.rtofs_path(rtofs_cfg(rtofs_day), 'icec', '2026010100')
+    with pytest.raises(V.ProductTimeError, match='valid at 2026010100'):
+        V.load_product(grid2x2(), path, V.RTOFS_FIELDS['icec'], '2026010106')
     os.remove(V._prog_sibling(path))
     with pytest.raises(V.ProductTimeError, match='no valid time of its own'):
-        V.load_product(grid2x2(), path, V.PRODUCTS['rtofs_icec'],
-                       '2026010112')
+        V.load_product(grid2x2(), path, V.RTOFS_FIELDS['icec'], '2026010100')
 
 
 def test_a_file_valid_at_another_time_is_refused(rtofs_day):
-    path = V.product_path(rtofs_cfg(rtofs_day), 'rtofs_sst', '2026010112')
+    path = V.rtofs_path(rtofs_cfg(rtofs_day), 'sst', '2026010100')
     with pytest.raises(V.ProductTimeError):
-        V.load_product(grid2x2(), path, V.PRODUCTS['rtofs_sst'], '2026010200')
+        V.load_product(grid2x2(), path, V.RTOFS_FIELDS['sst'], '2026010200')
+
+
+# --------------------------------------------------------------------------
+# scoring RTOFS against the products
+# --------------------------------------------------------------------------
+
+def scoring_grid():
+    """grid2x2 with equal-area reducers, enough for _score."""
+    g = grid2x2()
+    g.wmean = lambda f, sel: float(np.mean(f[sel]))
+    g.wrms = lambda f, sel: float(np.sqrt(np.mean(f[sel] ** 2)))
+    g.wpercentile = lambda f, q, sel: float(np.percentile(f[sel], q))
+    return g
+
+
+def test_rtofs_is_scored_against_the_product_like_an_analysis(
+        rtofs_day, monkeypatch):
+    cfg = {'verification': {'products': {'rtofs': str(rtofs_day),
+                                         'sst': '/ostia'}}}
+    ostia = np.array([[10.0, 21.0], [np.nan, 5.0]])
+    monkeypatch.setattr(V, '_reference', lambda *a: (
+        '/ostia/20260101-OSTIA.nc', ostia, None, np.isfinite(ostia)))
+    scores, maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
+                                         {'global': np.ones((2, 2), bool)})
+    assert tried == {'sst': 'rtofs_glo_2ds_n000_prog.nc'}
+    s = scores['sst']
+    assert set(s) == {'ana', 'file', 'rtofs_file'}      # no background
+    assert s['file'] == '20260101-OSTIA.nc'
+    # RTOFS 11, 20, 6 against 10, 21, 5 on the three shared cells
+    assert s['ana']['global']['n'] == 3
+    assert s['ana']['global']['rms'] == pytest.approx(1.0)
+    assert s['ana']['global']['bias'] == pytest.approx(1.0 / 3)
+    np.testing.assert_allclose(maps['ocean/verif/sst_ana_diff_k0'],
+                               [[1.0, -1.0], [np.nan, 1.0]])
+    assert 'ocean/verif/sst_obs_k0' not in maps   # each experiment has it
+
+
+def test_rtofs_is_tried_again_when_its_file_is_missing(tmp_path):
+    cfg = {'verification': {'products': {'rtofs': str(tmp_path),
+                                         'sst': '/ostia'}}}
+    scores, maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
+                                         {})
+    assert scores == {} and maps == {} and tried == {'sst': None}
+
+
+def test_rtofs_is_scored_only_at_00z(rtofs_day, monkeypatch):
+    """06/12/18Z are the nowcast run drifting from its 00Z analysis."""
+    cfg = {'verification': {'products': {'rtofs': str(rtofs_day),
+                                         'sst': '/ostia'}}}
+    monkeypatch.setattr(V, '_reference', lambda *a: pytest.fail('looked'))
+    for cycle in ('2026010106', '2026010112', '2026010118'):
+        assert not V.rtofs_scored_at(cycle)
+        assert V.verify_rtofs(scoring_grid(), cycle, cfg, {}) == ({}, {}, {})
+    assert V.rtofs_scored_at('2026010100')
+
+
+def test_ssh_is_scored_as_an_anomaly_like_the_models():
+    g = scoring_grid()
+    fld = np.array([[1.0, 2.0], [3.0, 4.0]])
+    obs = fld + 10.0                      # the same field about another datum
+    stats, f, d, o = V._score(g, fld, obs, None, np.ones((2, 2), bool),
+                              V.PRODUCTS['adt'], {'global': g.mask})
+    assert stats['global']['rms'] == pytest.approx(0.0)
+    np.testing.assert_allclose(f, fld - 2.5)
 
 
 def test_curvilinear_index_finds_the_nearest_cell_across_the_dateline():
@@ -192,15 +247,15 @@ def write_cache(cfg, cycle, verif):
                    'state': {'exp': {'ocean': {'verif': verif}}}}, f)
     np.savez(os.path.join(cfg['cache'], '%s_maps.npz' % cycle),
              **{'exp/ocean/verif/sst_bkg_k0': np.zeros(2),
-                'exp/ocean/verif/rtofs_sst_bkg_k0': np.full(2, 9.0),
+                'exp/ocean/verif/adt_bkg_k0': np.full(2, 9.0),
                 'exp/ocean/bkg/Temp_k0': np.ones(2)})
 
 
 def test_old_cycle_is_stale_only_for_a_product_whose_file_now_exists(
         tmp_path, monkeypatch):
-    cfg = cached_cfg(tmp_path, {'sst': '/o', 'adt': '/a', 'rtofs': '/r'})
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'adt': '/a'})
     write_cache(cfg, '2026010112', {'sst': {'file': 'ostia.nc'}})
-    have = {'sst', 'rtofs_sst'}
+    have = {'sst', 'adt'}
     monkeypatch.setattr(V, 'product_path',
                         lambda c, p, cy: 'x' if p in have else None)
     assert CC.verif_stale(cfg, '2026010112') == ['exp']
@@ -211,34 +266,105 @@ def test_old_cycle_is_stale_only_for_a_product_whose_file_now_exists(
     assert CC.verif_stale(cfg, '2026010112') == []
 
 
-def test_refresh_rescores_and_keeps_what_it_could_not(tmp_path, monkeypatch):
+def test_rtofs_is_stale_until_scored_where_both_files_exist(
+        tmp_path, monkeypatch):
     cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
-    write_cache(cfg, '2026010112', {'sst': {'file': 'ostia.nc', 'n': 1}})
+    write_cache(cfg, '2026010100', {'sst': {'file': 'ostia.nc'}})
+    have = {'sst'}
+    monkeypatch.setattr(V, 'product_path',
+                        lambda c, p, cy: 'x' if p in have else None)
+    monkeypatch.setattr(V, 'rtofs_path', lambda c, p, cy: 'n000_prog.nc')
+    # cached before RTOFS was configured: scored once
+    assert CC.verif_stale(cfg, '2026010100') == [V.RTOFS]
+    # no product file to score it against: nothing to do yet
+    have = set()
+    assert CC.verif_stale(cfg, '2026010100') == []
+
+
+def test_refresh_rescores_and_keeps_what_it_could_not(tmp_path, monkeypatch):
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'adt': '/a'})
+    write_cache(cfg, '2026010100', {'sst': {'file': 'ostia.nc', 'n': 1}})
     monkeypatch.setattr(lv_statespace, 'verification', lambda *a, **k: (
-        {'rtofs_sst': {'file': 'n012_prog.nc', 'n': 2}},
-        {'ocean/verif/rtofs_sst_bkg_k0': np.full(2, 7.0)},
-        {'sst': None, 'rtofs_sst': 'n012_prog.nc', 'rtofs_ssh': None,
-         'rtofs_sss': None, 'rtofs_icec': ''}))
+        {'adt': {'file': 'adt.nc', 'n': 2}},
+        {'ocean/verif/adt_bkg_k0': np.full(2, 7.0)},
+        {'sst': None, 'adt': 'adt.nc'}))
     grid = SimpleNamespace(regions=lambda cfg: {})
-    done = CC.refresh_verif(cfg, '2026010112', grid, ['exp'], verbose=False)
-    assert done == {'exp': ['rtofs_sst']}
-    data = json.load(open(os.path.join(cfg['cache'], '2026010112.json')))
+    done = CC.refresh_verif(cfg, '2026010100', grid, ['exp'], verbose=False)
+    assert done == {'exp': ['adt']}
+    data = json.load(open(os.path.join(cfg['cache'], '2026010100.json')))
     verif = data['state']['exp']['ocean']['verif']
     assert verif['sst'] == {'file': 'ostia.nc', 'n': 1}     # kept
-    assert verif['rtofs_sst']['n'] == 2
-    with np.load(os.path.join(cfg['cache'], '2026010112_maps.npz')) as z:
-        assert z['exp/ocean/verif/rtofs_sst_bkg_k0'].tolist() == [7.0, 7.0]
+    assert verif['adt']['n'] == 2
+    assert V.RTOFS not in data['state']
+    with np.load(os.path.join(cfg['cache'], '2026010100_maps.npz')) as z:
+        assert z['exp/ocean/verif/adt_bkg_k0'].tolist() == [7.0, 7.0]
         assert z['exp/ocean/verif/sst_bkg_k0'].tolist() == [0.0, 0.0]
         assert 'exp/ocean/bkg/Temp_k0' in z.files
-    rec = json.load(open(os.path.join(cfg['cache'], '2026010112_verif.json')))
+    rec = json.load(open(os.path.join(cfg['cache'], '2026010100_verif.json')))
     # sst was not rescored, but its old scores name their file: not stale
     assert rec['exp']['sst'] == 'ostia.nc'
-    assert rec['exp']['rtofs_ssh'] is None
+
+
+def test_refresh_adds_rtofs_beside_the_experiments(tmp_path, monkeypatch):
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
+    write_cache(cfg, '2026010100', {'sst': {'file': 'ostia.nc', 'n': 1}})
+    monkeypatch.setattr(lv_statespace, 'rtofs_verification', lambda *a, **k: (
+        {'sst': {'ana': {'global': {'rms': 0.4}}, 'file': 'ostia.nc',
+                 'rtofs_file': 'n000_prog.nc'}},
+        {'ocean/verif/sst_ana_k0': np.full(2, 3.0)},
+        {'sst': 'n000_prog.nc'}))
+    grid = SimpleNamespace(regions=lambda cfg: {})
+    done = CC.refresh_verif(cfg, '2026010100', grid, [V.RTOFS], verbose=False)
+    assert done == {V.RTOFS: ['sst']}
+    data = json.load(open(os.path.join(cfg['cache'], '2026010100.json')))
+    assert data['state'][V.RTOFS]['ocean']['verif']['sst']['ana'] == \
+        {'global': {'rms': 0.4}}
+    assert data['state']['exp']['ocean']['verif']['sst']['n'] == 1  # untouched
+    assert list(data['experiments']) == ['exp']    # not an experiment
+    with np.load(os.path.join(cfg['cache'], '2026010100_maps.npz')) as z:
+        assert z['RTOFS/ocean/verif/sst_ana_k0'].tolist() == [3.0, 3.0]
+    rec = json.load(open(os.path.join(cfg['cache'], '2026010100_verif.json')))
+    assert rec[V.RTOFS] == {'sst': 'n000_prog.nc'}
+
+
+def test_rtofs_cached_off_00z_is_dropped(tmp_path, monkeypatch):
+    """A cycle scored for RTOFS before it was limited to 00Z loses it."""
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
+    write_cache(cfg, '2026010112', {'sst': {'file': 'ostia.nc'}})
+    jpath = os.path.join(cfg['cache'], '2026010112.json')
+    data = json.load(open(jpath))
+    data['state'][V.RTOFS] = {'ocean': {'verif': {'sst': {'file': 'o.nc'}}}}
+    json.dump(data, open(jpath, 'w'))
+    mpath = os.path.join(cfg['cache'], '2026010112_maps.npz')
+    with np.load(mpath) as z:
+        maps = {k: z[k] for k in z.files}
+    maps['RTOFS/ocean/verif/sst_ana_k0'] = np.ones(2)
+    np.savez(mpath, **maps)
+    monkeypatch.setattr(V, 'product_path', lambda c, p, cy: 'x')
+    monkeypatch.setattr(V, 'rtofs_path', lambda c, p, cy: 'n012_prog.nc')
+    monkeypatch.setattr(lv_statespace, 'rtofs_verification',
+                        lambda *a, **k: pytest.fail('rescored'))
+    assert CC.verif_stale(cfg, '2026010112') == [V.RTOFS]
+    grid = SimpleNamespace(regions=lambda cfg: {})
+    assert CC.refresh_verif(cfg, '2026010112', grid, [V.RTOFS],
+                            verbose=False) == {V.RTOFS: []}
+    assert V.RTOFS not in json.load(open(jpath))['state']
+    with np.load(mpath) as z:
+        assert not any(k.startswith('RTOFS/') for k in z.files)
+        assert 'exp/ocean/verif/sst_bkg_k0' in z.files
+    # and it stays dropped
+    assert CC.verif_stale(cfg, '2026010112') == []
+
+
+def test_an_experiment_named_like_rtofs_is_refused():
+    cfg = {'experiments': [SimpleNamespace(name=V.RTOFS)]}
+    with pytest.raises(ValueError, match='rename it'):
+        CC._check_rtofs_name(cfg)
 
 
 def test_verif_map_key():
-    assert CC._verif_map_key('exp', 'exp/ocean/verif/rtofs_sst_ana_diff_k0') \
-        == 'rtofs_sst'
+    assert CC._verif_map_key(V.RTOFS, 'RTOFS/ocean/verif/sst_ana_diff_k0') \
+        == 'sst'
     assert CC._verif_map_key('exp', 'exp/ice/verif/icec_obs_k0') == 'icec'
     assert CC._verif_map_key('exp', 'other/ocean/verif/sst_obs_k0') is None
     assert CC._verif_map_key('exp', 'exp/ocean/bkg/Temp_k0') is None
@@ -268,3 +394,40 @@ def test_rejoin_takes_state_from_the_sources_not_the_old_page_copy(
     assert status == 'ok'
     data = json.load(open(page / '2026010112.json'))
     assert data['state']['exp']['tag'] == 'new'
+
+
+def test_rejoin_drops_rtofs_the_page_cached_off_00z(tmp_path, monkeypatch):
+    """The per-experiment caches lost RTOFS off 00Z, but the page cache's
+    copy filled in for it (no source had it) and kept it in every plot; a
+    page newer than its sources was not even rejoined."""
+    page, src = tmp_path / 'page', tmp_path / 'src'
+    page.mkdir()
+    src.mkdir()
+    rtofs = {'ocean': {'verif': {'sst': {'file': 'o.nc'}}}}
+    for cycle in ('2026010100', '2026010112'):
+        with open(src / ('%s.json' % cycle), 'w') as f:
+            json.dump({'cycle': cycle, 'obs': {}, 'experiments': {'exp': {}},
+                       'state': {'exp': {}, **({V.RTOFS: rtofs}
+                                               if cycle.endswith('00')
+                                               else {})}}, f)
+        with open(page / ('%s.json' % cycle), 'w') as f:
+            json.dump({'cycle': cycle, 'obs': {}, 'experiments': {'exp': {}},
+                       'state': {'exp': {}, V.RTOFS: rtofs}}, f)
+        os.utime(src / ('%s.json' % cycle), (1, 1))     # page is newer
+    cfg = {'cache': str(page), 'caches': [str(page), str(src)],
+           'experiments': [SimpleNamespace(name='exp', label='exp',
+                                           kind='var')]}
+    monkeypatch.setattr(CC, '_obsbins_current', lambda p: True)
+    monkeypatch.setattr(CC, '_tsdiag_current', lambda p: True)
+    monkeypatch.setattr(CC, 'observation_block',
+                        lambda *a, **k: ({'t': {}}, [], {}))
+    monkeypatch.setattr(CC, 'write_obsbins', lambda *a, **k: None)
+    assert CC.rejoin_current(cfg, '2026010100')       # 00Z: fine as it is
+    assert not CC.rejoin_current(cfg, '2026010112')
+    assert CC.rejoin_one(cfg, '2026010112', None, verbose=False)[0] == 'ok'
+    assert V.RTOFS not in json.load(open(page / '2026010112.json'))['state']
+    assert CC.rejoin_current(cfg, '2026010112')       # and stays dropped
+    # 00Z keeps it, from the source
+    assert CC.rejoin_one(cfg, '2026010100', None, verbose=False,
+                         force=True)[0] == 'ok'
+    assert json.load(open(page / '2026010100.json'))['state'][V.RTOFS] == rtofs
