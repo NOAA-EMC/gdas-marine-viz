@@ -80,8 +80,14 @@ def parse_listing(lines):
     version wins.
     """
     found = {}
+    directory = None
     for line in lines:
         path = line.strip()
+        if path.startswith("/") and path.endswith(":"):
+            directory = path[:-1]
+            continue
+        if directory is not None and "/" not in path:
+            path = directory.rstrip("/") + "/" + path
         match = ARCHIVE_RE.search(path)
         if not match:
             continue

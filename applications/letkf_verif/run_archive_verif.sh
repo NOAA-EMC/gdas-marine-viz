@@ -15,6 +15,11 @@ module load EVA/ursa
 APP=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 
 rc=0
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) exec python "$APP/archive_and_verify.py" "$@" ;;
+    esac
+done
 python "$APP/archive_and_verify.py" "$@" || rc=$?
 
 rtofs_rc=0
