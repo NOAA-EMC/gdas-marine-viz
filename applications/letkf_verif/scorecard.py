@@ -226,14 +226,17 @@ def build(cfg, cycles):
         L.append('')
         anomalies = [LV.PRODUCTS[p]['label'] for p in prods
                      if LV.PRODUCTS[p].get('remove_mean')]
+        anomaly_note = ''
+        if anomalies:
+            anomaly_note = (
+                ' %s %s the mean of each field removed over the points '
+                'where both are valid, so %s bias is zero by construction '
+                'and only the RMS is meaningful.'
+                % (' and '.join(anomalies),
+                   'has' if len(anomalies) == 1 else 'have',
+                   'its' if len(anomalies) == 1 else 'their'))
         L.append('RMS(model - product) over the global ocean at %s.%s'
-                 % (vcyc, (' %s %s the mean of each field removed over the points '
-                     'where both are valid, so %s bias is zero by '
-                     'construction and only the RMS is meaningful.'
-                     % (' and '.join(anomalies),
-                        'has' if len(anomalies) == 1 else 'have',
-                        'its' if len(anomalies) == 1 else 'their'))
-                    if anomalies else ''))
+                 % (vcyc, anomaly_note))
         has_rtofs = P.get(vlast, 'state', LV.RTOFS, 'ocean', 'verif',
                           default=None)
         if has_rtofs:

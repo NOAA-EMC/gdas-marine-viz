@@ -13,7 +13,6 @@ import pytest
 from netCDF4 import Dataset
 
 LF = pytest.importorskip('lv_fronts')       # imports scipy
-import lv_verif as V  # noqa: E402
 
 CYCLE = '2026010100'
 STEP = 1.0 / 12                              # RTOFS spacing, degrees

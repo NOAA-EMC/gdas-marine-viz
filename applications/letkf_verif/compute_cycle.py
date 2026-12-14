@@ -358,10 +358,11 @@ def refresh_verif(cfg, cycle, grid, names, verbose=True):
     regions = grid.regions(cfg)
     stride = int(data.get('map_stride', cfg.get('map_stride', 2)))
     done = {}
-    jobs = [(e.name, lambda e=e: lv_statespace.verification(
-                grid, e, cycle, cfg, regions, stride))
-            for e in cfg['experiments']
-            if e.name in names and e.name in data.get('state', {})]
+    jobs = [
+        (e.name, lambda e=e: lv_statespace.verification(
+            grid, e, cycle, cfg, regions, stride))
+        for e in cfg['experiments']
+        if e.name in names and e.name in data.get('state', {})]
     if lv_verif.RTOFS in names and not lv_verif.rtofs_scored_at(cycle):
         _check_rtofs_name(cfg)
         # RTOFS is scored only at 00Z: drop what an older run cached here
