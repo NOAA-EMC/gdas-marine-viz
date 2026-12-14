@@ -278,8 +278,26 @@ def _record_from_cache(cfg, cycle):
     rec = {}
     for name, st in state.items():
         verif = ((st or {}).get('ocean') or {}).get('verif') or {}
-        rec[name] = {p: (s.get('file') or '') if isinstance(s, dict) else ''
-                     for p, s in verif.items()}
+        if name == lv_verif.RTOFS:
+            rec[name] = {}
+            for p, s in verif.items():
+                if isinstance(s, dict):
+                    rec[name][p] = {
+                        'rtofs_file': s.get('rtofs_file') or '',
+                        'product': lv_verif.reference_signature(
+                            cfg, p, cycle, lv_verif.PRODUCTS[p]),
+                    }
+        else:
+            rec[name] = {}
+            for p, s in verif.items():
+                if not isinstance(s, dict):
+                    continue
+                spec = lv_verif.PRODUCTS[p]
+                if spec.get('interp_time'):
+                    rec[name][p] = lv_verif.reference_signature(
+                        cfg, p, cycle, spec)
+                else:
+                    rec[name][p] = s.get('file') or ''
     _write_verif_record(cfg, cycle, rec)
     return rec
 
@@ -296,7 +314,6 @@ def verif_stale(cfg, cycle):
         rec = _record_from_cache(cfg, cycle)
         if rec is None:
             return []
-    present = None
     out = []
     # only experiments this cache holds: another experiment's cycle, or one
     # added to the registry since, has nothing here to rescore
@@ -304,14 +321,15 @@ def verif_stale(cfg, cycle):
         if e.name not in rec:
             continue
         tried = rec[e.name] or {}
-        missing = {p for p in conf if tried.get(p) is None}
-        if not missing:
-            continue
-        if present is None:
-            # only now: most cycles have nothing missing, and these are globs
-            present = {p for p in conf
-                       if lv_verif.product_path(cfg, p, cycle) is not None}
-        if missing & present:
+        changed = False
+        for p in conf:
+            current = lv_verif.reference_signature(
+                cfg, p, cycle, lv_verif.PRODUCTS[p])
+            old = tried.get(p)
+            if current is not None and old != current:
+                changed = True
+                break
+        if changed:
             out.append(e.name)
     # RTOFS needs its own file and the product's; a cycle cached before RTOFS
     # was configured has no record of it and is scored once
@@ -322,10 +340,28 @@ def verif_stale(cfg, cycle):
             out.append(lv_verif.RTOFS)
     elif rprods:
         tried = rec.get(lv_verif.RTOFS) or {}
-        missing = [p for p in rprods if tried.get(p) is None]
-        if any(lv_verif.rtofs_path(cfg, p, cycle) is not None
-               and lv_verif.product_path(cfg, p, cycle) is not None
-               for p in missing):
+        current_rtofs = {
+            p: lv_verif.reference_signature(
+                cfg, p, cycle, lv_verif.PRODUCTS[p])
+            for p in rprods}
+        changed = False
+        for p, product in current_rtofs.items():
+            rpath = lv_verif.rtofs_path(cfg, p, cycle)
+            if rpath is None or product is None:
+                continue
+            old = tried.get(p)
+            if isinstance(old, dict):
+                old_signature = (old.get('rtofs_file'),
+                                 old.get('product'))
+            else:
+                # Records written before RTOFS signatures only named the
+                # RTOFS file and cannot prove the product input unchanged.
+                old_signature = (old, None)
+            current_signature = (os.path.basename(rpath), product)
+            if old_signature != current_signature:
+                changed = True
+                break
+        if changed:
             out.append(lv_verif.RTOFS)
     return out
 
@@ -534,6 +570,33 @@ def rejoin_one(cfg, cycle, work, verbose=True, force=False):
     with open(tmp, 'w') as f:
         json.dump(_jsonable(merged), f, indent=1)
     os.replace(tmp, jpath)
+    merged_maps = {}
+    for root in cfg['caches'][1:] + cfg['caches'][:1]:
+        p = os.path.join(root, '%s_maps.npz' % cycle)
+        if not os.path.exists(p):
+            continue
+        with np.load(p) as z:
+            for k in z.files:
+                merged_maps.setdefault(k, z[k])
+    if not lv_verif.rtofs_scored_at(cycle):
+        merged_maps = {k: v for k, v in merged_maps.items()
+                       if not k.startswith(lv_verif.RTOFS + '/')}
+    for k in list(merged_maps):
+        parts = k.split('/', 3)
+        if len(parts) != 4 or parts[2] != 'verif':
+            continue
+        name, realm = parts[0], parts[1]
+        product = _verif_map_key(name, k)
+        verif = ((merged.get('state', {}).get(name, {}) or {})
+                 .get(realm, {}).get('verif') or {})
+        if product is not None and product not in verif:
+            del merged_maps[k]
+    mpath = os.path.join(cfg['cache'], '%s_maps.npz' % cycle)
+    if merged_maps:
+        np.savez_compressed(mpath + '.tmp.npz', **merged_maps)
+        os.replace(mpath + '.tmp.npz', mpath)
+    elif os.path.exists(mpath):
+        os.remove(mpath)
     return 'ok', '%s (obs block rejoined)' % jpath
 
 

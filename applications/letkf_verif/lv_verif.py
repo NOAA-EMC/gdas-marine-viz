@@ -281,6 +281,23 @@ def product_paths_in_time(cfg, name, cycle):
     return [(day, 1.0 - w_other), (other, w_other)]
 
 
+def reference_signature(cfg, name, cycle, spec=None):
+    """The complete inputs used to resolve a gridded reference.
+
+    The basename and weight of every interpolation source are significant:
+    a neighbour arriving or changing can change a score even when the
+    principal day's basename was already recorded.
+    """
+    spec = spec or PRODUCTS[name]
+    if spec.get('interp_time'):
+        parts = product_paths_in_time(cfg, name, cycle)
+        if not parts:
+            return None
+        return [[os.path.basename(path), w] for path, w in parts]
+    path = product_path(cfg, name, cycle)
+    return os.path.basename(path) if path else None
+
+
 def load_product_in_time(grid, cfg, name, cycle, spec):
     """load_product() blended across product_paths_in_time(); where only
     one file is valid at a point, that one is used unblended."""
@@ -643,7 +660,8 @@ def verify_rtofs(grid, cycle, cfg, regions):
             print('  ! verification %s: %s -- RTOFS not scored' % (name, exc))
             tried[name] = 'refused: %s' % exc
             continue
-        ref = _reference(grid, cfg, name, conf[name], cycle, {})
+        product_tried = {}
+        ref = _reference(grid, cfg, name, conf[name], cycle, product_tried)
         if ref is None:
             tried[name] = None
             continue
@@ -658,6 +676,8 @@ def verify_rtofs(grid, cycle, cfg, regions):
         maps['%s/verif/%s_%s_diff_k0' % (realm, name, RTOFS_STATE)] = dmap
         scores[name] = {RTOFS_STATE: stats, 'file': os.path.basename(path),
                         'rtofs_file': os.path.basename(rpath)}
+        tried[name] = {'rtofs_file': os.path.basename(rpath),
+                       'product': product_tried.get(name)}
     return scores, maps, tried
 
 
@@ -666,7 +686,7 @@ def _reference(grid, cfg, name, entry, cycle, tried):
     records in ``tried`` the file it resolved to or why it has none."""
     spec = PRODUCTS[name]
     path = product_path(cfg, name, cycle)
-    tried[name] = os.path.basename(path) if path else None
+    tried[name] = reference_signature(cfg, name, cycle, spec)
     if path is None:
         # Say so. A configured product that resolves to nothing used to be
         # skipped in silence, so the report simply came out without the

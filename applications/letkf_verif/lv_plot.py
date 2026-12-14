@@ -287,7 +287,9 @@ class _Maps(dict):
 
 def load_maps(cfg, cycle):
     out = _Maps()
-    for root in cfg.get('caches', [cfg['cache']]):
+    caches = cfg.get('caches', [cfg['cache']])
+    roots = caches[1:] + caches[:1]
+    for root in roots:
         p = os.path.join(root, '%s_maps.npz' % cycle)
         if os.path.exists(p):
             with np.load(p) as z:

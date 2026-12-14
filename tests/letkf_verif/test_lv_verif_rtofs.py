@@ -171,7 +171,9 @@ def test_rtofs_is_scored_against_the_product_like_an_analysis(
         '/ostia/20260101-OSTIA.nc', ostia, None, np.isfinite(ostia)))
     scores, maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
                                          {'global': np.ones((2, 2), bool)})
-    assert tried == {'sst': 'rtofs_glo_2ds_n000_prog.nc'}
+    assert tried == {'sst': {
+        'rtofs_file': 'rtofs_glo_2ds_n000_prog.nc',
+        'product': None}}
     s = scores['sst']
     assert set(s) == {'ana', 'file', 'rtofs_file'}      # no background
     assert s['file'] == '20260101-OSTIA.nc'
@@ -257,13 +259,49 @@ def test_old_cycle_is_stale_only_for_a_product_whose_file_now_exists(
     write_cache(cfg, '2026010112', {'sst': {'file': 'ostia.nc'}})
     have = {'sst', 'adt'}
     monkeypatch.setattr(V, 'product_path',
-                        lambda c, p, cy: 'x' if p in have else None)
+                        lambda c, p, cy:
+                        ('/o/ostia.nc' if p == 'sst'
+                         else '/a/adt.nc') if p in have else None)
     assert CC.verif_stale(cfg, '2026010112') == ['exp']
     # the record inferred from the cache was written, and says sst was done
     rec = json.load(open(os.path.join(cfg['cache'], '2026010112_verif.json')))
-    assert rec == {'exp': {'sst': 'ostia.nc'}}
+    assert rec == {'exp': {'sst': [['ostia.nc', 1.0]]}}
     have = {'sst'}
     assert CC.verif_stale(cfg, '2026010112') == []
+
+
+def test_verif_stale_tracks_interpolation_neighbours(tmp_path, monkeypatch):
+    cfg = cached_cfg(tmp_path, {'sst': '/o'})
+    cycle = '2026010106'
+    write_cache(cfg, cycle, {'sst': {'file': 'ostia.nc'}})
+    record = {
+        'exp': {'sst': [['2026010112.nc', 0.75],
+                        ['2025123112.nc', 0.25]]}}
+    CC._write_verif_record(cfg, cycle, record)
+
+    def product_path(_cfg, name, cycle):
+        if cycle == '2026010106':
+            return '/o/2026010112.nc'
+        if cycle == '2026010112':
+            return '/o/2026010112.nc'
+        if cycle == '2025123112':
+            return '/o/2025123112.nc'
+        return None
+
+    monkeypatch.setattr(V, 'product_path', product_path)
+    assert CC.verif_stale(cfg, cycle) == []
+
+    def neighbour_arrived(_cfg, name, cycle):
+        if cycle == '2026010106':
+            return '/o/2026010112.nc'
+        if cycle == '2026010112':
+            return '/o/2026010112.nc'
+        if cycle == '2025123112':
+            return '/o/new-neighbour.nc'
+        return None
+
+    monkeypatch.setattr(V, 'product_path', neighbour_arrived)
+    assert CC.verif_stale(cfg, cycle) == ['exp']
 
 
 def test_rtofs_is_stale_until_scored_where_both_files_exist(
@@ -312,7 +350,7 @@ def test_refresh_adds_rtofs_beside_the_experiments(tmp_path, monkeypatch):
         {'sst': {'ana': {'global': {'rms': 0.4}}, 'file': 'ostia.nc',
                  'rtofs_file': 'n000_prog.nc'}},
         {'ocean/verif/sst_ana_k0': np.full(2, 3.0)},
-        {'sst': 'n000_prog.nc'}))
+        {'sst': {'rtofs_file': 'n000_prog.nc', 'product': None}}))
     grid = SimpleNamespace(regions=lambda cfg: {})
     done = CC.refresh_verif(cfg, '2026010100', grid, [V.RTOFS], verbose=False)
     assert done == {V.RTOFS: ['sst']}
@@ -324,7 +362,9 @@ def test_refresh_adds_rtofs_beside_the_experiments(tmp_path, monkeypatch):
     with np.load(os.path.join(cfg['cache'], '2026010100_maps.npz')) as z:
         assert z['RTOFS/ocean/verif/sst_ana_k0'].tolist() == [3.0, 3.0]
     rec = json.load(open(os.path.join(cfg['cache'], '2026010100_verif.json')))
-    assert rec[V.RTOFS] == {'sst': 'n000_prog.nc'}
+    assert rec[V.RTOFS] == {'sst': {
+        'rtofs_file': 'n000_prog.nc',
+        'product': None}}
 
 
 def test_rtofs_cached_off_00z_is_dropped(tmp_path, monkeypatch):
@@ -368,6 +408,35 @@ def test_verif_map_key():
     assert CC._verif_map_key('exp', 'exp/ice/verif/icec_obs_k0') == 'icec'
     assert CC._verif_map_key('exp', 'other/ocean/verif/sst_obs_k0') is None
     assert CC._verif_map_key('exp', 'exp/ocean/bkg/Temp_k0') is None
+
+
+def test_rejoin_replaces_page_maps_with_refreshed_source_maps(
+        tmp_path, monkeypatch):
+    page, src = tmp_path / 'page', tmp_path / 'src'
+    page.mkdir()
+    src.mkdir()
+    for d in (page, src):
+        with open(d / '2026010112.json', 'w') as f:
+            json.dump({'cycle': '2026010112', 'obs': {},
+                       'experiments': {'exp': {}},
+                       'state': {'exp': {'ocean': {'verif': {
+                           'sst': {'file': 'ostia.nc'}}}}}}, f)
+    np.savez(page / '2026010112_maps.npz',
+             **{'exp/ocean/verif/sst_bkg_k0': np.full(2, 1.0),
+                'exp/ocean/verif/adt_bkg_k0': np.full(2, 9.0)})
+    np.savez(src / '2026010112_maps.npz',
+             **{'exp/ocean/verif/sst_bkg_k0': np.full(2, 7.0)})
+    cfg = {'cache': str(page), 'caches': [str(page), str(src)],
+           'experiments': [SimpleNamespace(name='exp', label='exp',
+                                           kind='var')]}
+    monkeypatch.setattr(CC, 'observation_block',
+                        lambda *a, **k: ({'t': {}}, [], {}))
+    monkeypatch.setattr(CC, 'write_obsbins', lambda *a, **k: None)
+    assert CC.rejoin_one(cfg, '2026010112', None,
+                         verbose=False)[0] == 'ok'
+    with np.load(page / '2026010112_maps.npz') as z:
+        assert z['exp/ocean/verif/sst_bkg_k0'].tolist() == [7.0, 7.0]
+        assert 'exp/ocean/verif/adt_bkg_k0' not in z.files
 
 
 def test_rejoin_takes_state_from_the_sources_not_the_old_page_copy(
