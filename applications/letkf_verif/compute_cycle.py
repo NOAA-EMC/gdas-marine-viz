@@ -363,6 +363,7 @@ def refresh_verif(cfg, cycle, grid, names, verbose=True):
             for e in cfg['experiments']
             if e.name in names and e.name in data.get('state', {})]
     if lv_verif.RTOFS in names and not lv_verif.rtofs_scored_at(cycle):
+        _check_rtofs_name(cfg)
         # RTOFS is scored only at 00Z: drop what an older run cached here
         data.get('state', {}).pop(lv_verif.RTOFS, None)
         maps = {k: v for k, v in maps.items()
