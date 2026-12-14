@@ -1633,7 +1633,10 @@ def build(cfg, cycles, out):
              cycle_menu('verifmaps-%s' % p,
                         dates(r'verif_maps_%s' % p
                               + ('_nh' if LV.product_realm(p) == 'ice' else '')),
-                        lambda c, p=p: _verif_pair(figs, p, c, has_rtofs)))
+                        lambda c, p=p: _verif_pair(
+                            figs, p, c, has_rtofs and bool(P.get(
+                                cycles.get(c, {}), 'state', LV.RTOFS,
+                                'ocean', 'verif', p, default=None)))))
             for p in LV.PRODUCTS]),
         f_fronts=frontal_widget(cfg, figs),
         sample_note=sample_note, overlap_warning=overlap_warning,
