@@ -302,6 +302,54 @@ def _record_from_cache(cfg, cycle):
     return rec
 
 
+def _is_final(old):
+    """A record that is not to be retried: '' (the product does not apply
+    to this experiment) or 'refused: ...' (its file failed the valid-time
+    check, which a rerun would only repeat)."""
+    return isinstance(old, str) and (old == '' or old.startswith('refused:'))
+
+
+def _neighbour_arrived(cfg, cycle, p):
+    """For a time-interpolated product: whether the neighbouring day's file
+    is newer than the cycle's cache, i.e. arrived after it was scored."""
+    if not lv_verif.PRODUCTS[p].get('interp_time'):
+        return False
+    parts = lv_verif.product_paths_in_time(cfg, p, cycle)
+    try:
+        scored = os.path.getmtime(os.path.join(cfg['cache'],
+                                               '%s.json' % cycle))
+    except OSError:
+        return True
+    for path, _w in parts[1:]:
+        try:
+            if os.path.getmtime(path) > scored:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _reference_current(cfg, cycle, p, old, current):
+    """Whether the recorded reference ``old`` still stands against the
+    inputs the product resolves to now (``current``, reference_signature).
+
+    None was never resolved, so is retried once a file exists; '' and
+    'refused: ...' are final. A plain file name from before signatures
+    is current when it names the same principal file and, for a
+    time-interpolated product, no neighbouring day's file has arrived
+    since the cycle was cached -- so the change of record format does not
+    by itself rescore every cached cycle.
+    """
+    if current is None or old == current or _is_final(old):
+        return True
+    if old is None:
+        return False
+    if isinstance(old, str) and isinstance(current, list) and current:
+        return (old == current[0][0]
+                and not _neighbour_arrived(cfg, cycle, p))
+    return False
+
+
 def verif_stale(cfg, cycle):
     """Experiments whose cached cycle could now be scored against a
     configured product it was not scored against when it was cached."""
@@ -315,21 +363,23 @@ def verif_stale(cfg, cycle):
         if rec is None:
             return []
     out = []
+    signatures = {}
+
+    def signature(p):
+        # globs: resolved once per product, not once per experiment
+        if p not in signatures:
+            signatures[p] = lv_verif.reference_signature(
+                cfg, p, cycle, lv_verif.PRODUCTS[p])
+        return signatures[p]
+
     # only experiments this cache holds: another experiment's cycle, or one
     # added to the registry since, has nothing here to rescore
     for e in cfg['experiments']:
         if e.name not in rec:
             continue
         tried = rec[e.name] or {}
-        changed = False
-        for p in conf:
-            current = lv_verif.reference_signature(
-                cfg, p, cycle, lv_verif.PRODUCTS[p])
-            old = tried.get(p)
-            if current is not None and old != current:
-                changed = True
-                break
-        if changed:
+        if any(not _reference_current(cfg, cycle, p, tried.get(p),
+                                      signature(p)) for p in conf):
             out.append(e.name)
     # RTOFS needs its own file and the product's; a cycle cached before RTOFS
     # was configured has no record of it and is scored once
@@ -340,29 +390,26 @@ def verif_stale(cfg, cycle):
             out.append(lv_verif.RTOFS)
     elif rprods:
         tried = rec.get(lv_verif.RTOFS) or {}
-        current_rtofs = {
-            p: lv_verif.reference_signature(
-                cfg, p, cycle, lv_verif.PRODUCTS[p])
-            for p in rprods}
-        changed = False
-        for p, product in current_rtofs.items():
+        for p in rprods:
             rpath = lv_verif.rtofs_path(cfg, p, cycle)
-            if rpath is None or product is None:
+            if rpath is None or signature(p) is None:
                 continue
             old = tried.get(p)
             if isinstance(old, dict):
-                old_signature = (old.get('rtofs_file'),
-                                 old.get('product'))
+                # the RTOFS file and the product's inputs, as scored
+                ok = (old.get('rtofs_file') == os.path.basename(rpath)
+                      and _reference_current(cfg, cycle, p,
+                                             old.get('product'), signature(p)))
+            elif isinstance(old, str) and not _is_final(old):
+                # a record from before product signatures: the RTOFS file
+                # alone; the product is judged as a legacy record of it
+                ok = (old == os.path.basename(rpath)
+                      and not _neighbour_arrived(cfg, cycle, p))
             else:
-                # Records written before RTOFS signatures only named the
-                # RTOFS file and cannot prove the product input unchanged.
-                old_signature = (old, None)
-            current_signature = (os.path.basename(rpath), product)
-            if old_signature != current_signature:
-                changed = True
+                ok = old is not None
+            if not ok:
+                out.append(lv_verif.RTOFS)
                 break
-        if changed:
-            out.append(lv_verif.RTOFS)
     return out
 
 
@@ -570,33 +617,6 @@ def rejoin_one(cfg, cycle, work, verbose=True, force=False):
     with open(tmp, 'w') as f:
         json.dump(_jsonable(merged), f, indent=1)
     os.replace(tmp, jpath)
-    merged_maps = {}
-    for root in cfg['caches'][1:] + cfg['caches'][:1]:
-        p = os.path.join(root, '%s_maps.npz' % cycle)
-        if not os.path.exists(p):
-            continue
-        with np.load(p) as z:
-            for k in z.files:
-                merged_maps.setdefault(k, z[k])
-    if not lv_verif.rtofs_scored_at(cycle):
-        merged_maps = {k: v for k, v in merged_maps.items()
-                       if not k.startswith(lv_verif.RTOFS + '/')}
-    for k in list(merged_maps):
-        parts = k.split('/', 3)
-        if len(parts) != 4 or parts[2] != 'verif':
-            continue
-        name, realm = parts[0], parts[1]
-        product = _verif_map_key(name, k)
-        verif = ((merged.get('state', {}).get(name, {}) or {})
-                 .get(realm, {}).get('verif') or {})
-        if product is not None and product not in verif:
-            del merged_maps[k]
-    mpath = os.path.join(cfg['cache'], '%s_maps.npz' % cycle)
-    if merged_maps:
-        np.savez_compressed(mpath + '.tmp.npz', **merged_maps)
-        os.replace(mpath + '.tmp.npz', mpath)
-    elif os.path.exists(mpath):
-        os.remove(mpath)
     return 'ok', '%s (obs block rejoined)' % jpath
 
 

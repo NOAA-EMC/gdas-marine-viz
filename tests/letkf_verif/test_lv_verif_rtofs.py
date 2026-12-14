@@ -410,33 +410,77 @@ def test_verif_map_key():
     assert CC._verif_map_key('exp', 'exp/ocean/bkg/Temp_k0') is None
 
 
-def test_rejoin_replaces_page_maps_with_refreshed_source_maps(
-        tmp_path, monkeypatch):
+def test_load_maps_prefers_the_source_caches_to_the_page(tmp_path):
+    """A source cache's refreshed map wins over the page's old copy, as its
+    state does in the rejoin; a key only the page has is still read."""
+    import lv_plot
     page, src = tmp_path / 'page', tmp_path / 'src'
     page.mkdir()
     src.mkdir()
-    for d in (page, src):
-        with open(d / '2026010112.json', 'w') as f:
-            json.dump({'cycle': '2026010112', 'obs': {},
-                       'experiments': {'exp': {}},
-                       'state': {'exp': {'ocean': {'verif': {
-                           'sst': {'file': 'ostia.nc'}}}}}}, f)
     np.savez(page / '2026010112_maps.npz',
              **{'exp/ocean/verif/sst_bkg_k0': np.full(2, 1.0),
-                'exp/ocean/verif/adt_bkg_k0': np.full(2, 9.0)})
+                'exp/ocean/bkg/Temp_k0': np.full(2, 5.0)})
     np.savez(src / '2026010112_maps.npz',
              **{'exp/ocean/verif/sst_bkg_k0': np.full(2, 7.0)})
-    cfg = {'cache': str(page), 'caches': [str(page), str(src)],
-           'experiments': [SimpleNamespace(name='exp', label='exp',
-                                           kind='var')]}
-    monkeypatch.setattr(CC, 'observation_block',
-                        lambda *a, **k: ({'t': {}}, [], {}))
-    monkeypatch.setattr(CC, 'write_obsbins', lambda *a, **k: None)
-    assert CC.rejoin_one(cfg, '2026010112', None,
-                         verbose=False)[0] == 'ok'
-    with np.load(page / '2026010112_maps.npz') as z:
-        assert z['exp/ocean/verif/sst_bkg_k0'].tolist() == [7.0, 7.0]
-        assert 'exp/ocean/verif/adt_bkg_k0' not in z.files
+    maps = lv_plot.load_maps({'cache': str(page),
+                              'caches': [str(page), str(src)]}, '2026010112')
+    assert maps['exp/ocean/verif/sst_bkg_k0'].tolist() == [7.0, 7.0]
+    assert maps['exp/ocean/bkg/Temp_k0'].tolist() == [5.0, 5.0]
+
+
+def interp_paths(tmp_path, cycle_day, neighbour):
+    """product_path for an interpolated sst: the cycle's own 12Z file, and
+    the neighbouring day's when ``neighbour`` exists on disk."""
+    def product_path(_cfg, name, cy):
+        if cy[:8] == cycle_day:
+            return str(tmp_path / ('%s12.nc' % cycle_day))
+        return str(neighbour) if neighbour.exists() else None
+    return product_path
+
+
+def test_record_format_change_alone_does_not_rescore(tmp_path, monkeypatch):
+    """A record from before signatures names only the principal file; it
+    stands while no neighbouring day's file has arrived since the cycle
+    was cached, and is rescored once one has."""
+    cfg = cached_cfg(tmp_path, {'sst': '/o'})
+    cycle = '2026010118'
+    neighbour = tmp_path / '2026010212.nc'
+    neighbour.write_text('x')
+    os.utime(neighbour, (1e9, 1e9))                 # long before the cache
+    write_cache(cfg, cycle, {'sst': {'file': '2026010112.nc'}})
+    CC._write_verif_record(cfg, cycle, {'exp': {'sst': '2026010112.nc'}})
+    monkeypatch.setattr(V, 'product_path',
+                        interp_paths(tmp_path, '20260101', neighbour))
+    assert CC.verif_stale(cfg, cycle) == []
+    os.utime(neighbour, None)                       # it arrives now
+    os.utime(os.path.join(cfg['cache'], '%s.json' % cycle), (1e9, 1e9))
+    assert CC.verif_stale(cfg, cycle) == ['exp']
+
+
+@pytest.mark.parametrize('final', ['', 'refused: valid at 2026-01-02'])
+def test_final_records_are_not_retried(tmp_path, monkeypatch, final):
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
+    cycle = '2026010100'
+    write_cache(cfg, cycle, {})
+    CC._write_verif_record(cfg, cycle, {'exp': {'sst': final},
+                                        V.RTOFS: {'sst': final}})
+    monkeypatch.setattr(V, 'product_path', lambda c, p, cy: '/o/%s.nc' % cy)
+    monkeypatch.setattr(V, 'rtofs_path', lambda c, p, cy: '/r/n000_prog.nc')
+    assert CC.verif_stale(cfg, cycle) == []
+
+
+def test_legacy_rtofs_record_stands_and_none_is_retried(
+        tmp_path, monkeypatch):
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
+    cycle = '2026010100'
+    write_cache(cfg, cycle, {})
+    monkeypatch.setattr(V, 'product_path', lambda c, p, cy: '/o/%s.nc' % cy)
+    monkeypatch.setattr(V, 'rtofs_path', lambda c, p, cy: '/r/n000_prog.nc')
+    # a record from before signatures named only the RTOFS file
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': 'n000_prog.nc'}})
+    assert CC.verif_stale(cfg, cycle) == []
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': None}})
+    assert CC.verif_stale(cfg, cycle) == [V.RTOFS]
 
 
 def test_rejoin_takes_state_from_the_sources_not_the_old_page_copy(
