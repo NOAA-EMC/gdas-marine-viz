@@ -508,7 +508,21 @@ def frontal_widget(cfg, figs):
         '2&deg; square at or above the threshold instead, with each '
         'experiment&rsquo;s difference from Copernicus beneath it. Copernicus L4 '
         'is a higher-resolution mapped analysis of much of the same altimeter '
-        'information, not independent truth.</p>%s%s</section>' % (picker, profile))
+        'information, not independent truth.%s</p>%s%s</section>'
+        % (_frontal_rtofs_note(cfg), picker, profile))
+
+
+def _frontal_rtofs_note(cfg):
+    """The frontal lede's sentence on the RTOFS column, where configured."""
+    if LV.rtofs_dir(cfg) is None:
+        return ''
+    return (' Where configured, the <b>%s</b> is the last column of every '
+            'map and a grey line in the profiles, at 00Z cycles only, as in '
+            'the verification above: HYCOM&rsquo;s own 1/12&deg; SSH and SST, '
+            'put on the same 0.125&deg; working grid and held to the same '
+            'threshold. RTOFS-DA assimilates altimetry and satellite SST '
+            'itself, so it is a benchmark here, not a reference.'
+            % LV.RTOFS_LABEL)
 
 
 def obstype_dropdown_widget(cycles, figs, base, label, cfg=None):
@@ -2158,7 +2172,8 @@ and ice scores are not independent of those products.
 <b>WOA23</b> comparisons interpolate the climatology to the model levels
 and subtract; they are a full-depth but climatological reference. The
 <b>frontal</b> diagnostic maps geostrophic-current speed above one fixed
-threshold per region, in the Copernicus ADT and in each experiment, so
+threshold per region, in the Copernicus ADT and in each experiment (and in
+the RTOFS nowcast at 00Z, where configured), so
 placement and strength are read on the same footing; the one-dimensional
 axis offset in km is reported only for regions marked
 <code>axis_diagnostic</code>, and front position converges over weeks of
