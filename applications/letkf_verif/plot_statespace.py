@@ -1384,6 +1384,12 @@ def _verif_products(data, names):
     return [p for p in LV.PRODUCTS if p in have]
 
 
+def _rtofs_field(maps, realm, key):
+    """The RTOFS nowcast's cached map for a verification key, or None."""
+    k = '%s/%s/verif/%s' % (LV.RTOFS, realm, key)
+    return maps[k] if k in maps.files else None
+
+
 def fig_verif_maps(data, cfg, grid, maps, prod):
     """model - product for one field, rows background/analysis."""
     if maps is None:
@@ -1395,10 +1401,13 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
     obs = found.get('%s_obs_k0' % prod)
     if obs is None:
         return None
-    # Columns are the product and then each experiment, so a row reads as
-    # "reference beside what each system produced". The product is the same
-    # field in both rows; repeating it keeps each row self-contained.
-    names = [spec['label']] + list(exps)
+    # Columns are the product, each experiment and then the RTOFS nowcast,
+    # so a row reads as "reference beside what each system produced". The
+    # product is the same field in both rows, and so is RTOFS, which has no
+    # background; repeating them keeps each row self-contained.
+    rtofs = _rtofs_field(maps, realm, '%s_%s_k0' % (prod, LV.RTOFS_STATE))
+    names = ([spec['label']] + list(exps)
+             + ([LV.RTOFS_LABEL] if rtofs is not None else []))
     rows = []
     for st, lbl in (('bkg', 'background'), ('ana', 'analysis')):
         key = '%s_%s_k0' % (prod, st)
@@ -1407,7 +1416,8 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
         # `obs` is a per-experiment list; any column that has it will do, since
         # every experiment cached the same product field.
         ref = next((f for f in obs if f is not None), None)
-        rows.append((lbl, [ref] + list(found[key])))
+        rows.append((lbl, [ref] + list(found[key])
+                     + ([rtofs] if rtofs is not None else [])))
     if not rows:
         return None
     # One scale across every panel: these are states, so the point is whether
@@ -1438,7 +1448,7 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
                        '%s and the model state%s - %s'
                        % (spec['label'], note, _when(data)),
                        'verif_maps_%s.png' % prod, view, limits=limits,
-                       cb_label='%s (%s)' % (prod.upper(), spec['units']),
+                       cb_label='%s (%s)' % (LV.short_label(prod), spec['units']),
                        dpi=VERIF_MAP_DPI) or out
     return out
 
@@ -1456,11 +1466,16 @@ def fig_verif_diffs(data, cfg, grid, maps, prod):
     names = P.exp_names(data)
     realm = LV.product_realm(prod)
     found = dict(_rows_for(maps, names, '/%s/verif/' % realm))
-    rows = [(lbl, found['%s_%s_diff_k0' % (prod, st)])
+    # the RTOFS nowcast as a last column, the same in both rows
+    rtofs = _rtofs_field(maps, realm,
+                         '%s_%s_diff_k0' % (prod, LV.RTOFS_STATE))
+    extra = [rtofs] if rtofs is not None else []
+    rows = [(lbl, list(found['%s_%s_diff_k0' % (prod, st)]) + extra)
             for st, lbl in (('bkg', 'background'), ('ana', 'analysis'))
             if '%s_%s_diff_k0' % (prod, st) in found]
     if not rows:
         return None
+    names = list(names) + ([LV.RTOFS_LABEL] if extra else [])
     spec = LV.PRODUCTS[prod]
     # cfg['map_limits']['verif_diff'][<product>] fixes the +/- scale; without
     # it the 99th percentile decides, which the river plumes a quarter-degree

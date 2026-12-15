@@ -285,23 +285,47 @@ def verif_widget(cycles, cfg, names, figs):
         style_fn=lambda r: _basin_chip_style(basin_color, r))
 
 
-def _verif_pair(figs, prod, cycle):
+def rtofs_note(cycles):
+    """Section 06's paragraph on the RTOFS nowcast, when it is cached."""
+    if not any(P.get(d, 'state', LV.RTOFS, 'ocean', 'verif', default=None)
+               for d in cycles.values()):
+        return ''
+    return """<p class="lede">The <b>RTOFS nowcast</b> is scored against
+  the same products as the experiments, as the operational benchmark: the
+  grey line in the time series and the last column of the maps. It is
+  HYCOM's own state at 1/12&deg;, valid at the cycle, averaged into the model
+  cells, with its surface height compared with the mean removed as the
+  experiments' is. A nowcast has <b>no background</b>, so the one field
+  stands in both map rows and is one line, not two. RTOFS-DA assimilates
+  altimetry, satellite SST and sea-ice concentration itself, so its ADT, SST
+  and ice scores are not independent of those products. It is scored
+  <b>once a day, at 00Z</b>: each archived day is one 24-h nowcast run
+  starting from that day's analysis, and the 06/12/18Z files are that run
+  carried forward by the model, so their error drifts up through the day.
+  Only cycles whose RTOFS file is on disk are scored; a later file is picked
+  up by the next run.</p>"""
+
+
+def _verif_pair(figs, prod, cycle, rtofs=False):
     """Product-beside-model maps then model-minus-product, for one date;
     the ice-realm product comes as a hemisphere pair."""
     hemi = LV.product_realm(prod) == 'ice'
     when = PS.cycle_row_label(cycle)
-    up = prod.upper()
+    rt = ' and the RTOFS nowcast' if rtofs else ''
+    minus = 'Model and RTOFS' if rtofs else 'Model'
+    up = LV.short_label(prod)
     if hemi:
         return (hemi_imgs(figs, 'verif_maps_%s' % prod, cycle,
                           '%s: product beside the model background and '
-                          'analysis, %s' % (up, when), optional=True)
+                          'analysis%s, %s' % (up, rt, when), optional=True)
                 + hemi_imgs(figs, 'verif_diff_%s' % prod, cycle,
-                            'Model minus %s, %s' % (up, when), optional=True))
+                            '%s minus %s, %s' % (minus, up, when),
+                            optional=True))
     return (img(fig_path(figs, 'verif_maps_%s' % prod, cycle),
-                '%s: product beside the model background and analysis, %s'
-                % (up, when), optional=True)
+                '%s: product beside the model background and analysis%s, %s'
+                % (up, rt, when), optional=True)
             + img(fig_path(figs, 'verif_diff_%s' % prod, cycle),
-                  'Model minus %s, %s' % (up, when), optional=True))
+                  '%s minus %s, %s' % (minus, up, when), optional=True))
 
 
 def regional_series_widget(group, cfg, figs, base, label):
@@ -484,7 +508,21 @@ def frontal_widget(cfg, figs):
         '2&deg; square at or above the threshold instead, with each '
         'experiment&rsquo;s difference from Copernicus beneath it. Copernicus L4 '
         'is a higher-resolution mapped analysis of much of the same altimeter '
-        'information, not independent truth.</p>%s%s</section>' % (picker, profile))
+        'information, not independent truth.%s</p>%s%s</section>'
+        % (_frontal_rtofs_note(cfg), picker, profile))
+
+
+def _frontal_rtofs_note(cfg):
+    """The frontal lede's sentence on the RTOFS column, where configured."""
+    if LV.rtofs_dir(cfg) is None:
+        return ''
+    return (' Where configured, the <b>%s</b> is the last column of every '
+            'map and a grey line in the profiles, at 00Z cycles only, as in '
+            'the verification above: HYCOM&rsquo;s own 1/12&deg; SSH and SST, '
+            'put on the same 0.125&deg; working grid and held to the same '
+            'threshold. RTOFS-DA assimilates altimetry and satellite SST '
+            'itself, so it is a benchmark here, not a reference.'
+            % LV.RTOFS_LABEL)
 
 
 def obstype_dropdown_widget(cycles, figs, base, label, cfg=None):
@@ -1265,6 +1303,8 @@ def build(cfg, cycles, out):
     # every experiment has data -- and is what the single-date tables and
     # the date menus open on; ``newest`` is only reported in the masthead.
     names = P.all_exp_names(cfg, cycles)
+    has_rtofs = any(P.get(d, 'state', LV.RTOFS, default=None)
+                    for d in cycles.values())
     last = DEFAULT_CYCLE = latest_complete(cycles, names)
     data = cycles[last]
     labels = {e.name: e.label for e in cfg['experiments']}
@@ -1587,12 +1627,16 @@ def build(cfg, cycles, out):
         # fields then their difference, per product: the fields say whether
         # the model reproduces the product, the difference is where the error
         # is actually legible. One date menu per product.
+        rtofs_note=rtofs_note(cycles),
         f_verif_maps=figure_menu('verifmaps', 'gridded product', [
-            ('%s: fields, then model minus product' % p.upper(),
+            ('%s: fields, then model minus product' % LV.short_label(p),
              cycle_menu('verifmaps-%s' % p,
                         dates(r'verif_maps_%s' % p
                               + ('_nh' if LV.product_realm(p) == 'ice' else '')),
-                        lambda c, p=p: _verif_pair(figs, p, c)))
+                        lambda c, p=p: _verif_pair(
+                            figs, p, c, has_rtofs and bool(P.get(
+                                cycles.get(c, {}), 'state', LV.RTOFS,
+                                'ocean', 'verif', p, default=None)))))
             for p in LV.PRODUCTS]),
         f_fronts=frontal_widget(cfg, figs),
         sample_note=sample_note, overlap_warning=overlap_warning,
@@ -2117,10 +2161,22 @@ valid at 12Z, interpolated linearly in time to each cycle, so the 06Z and
 18Z scores carry a few tenths of a degree of the model's diurnal cycle in
 the tropics. OSTIA uses the AVHRR/VIIRS radiances the DA also assimilates,
 so the SST score is a consistency check rather than independent validation.
+<b>RTOFS</b>, where configured, is the operational nowcast valid at the
+cycle, at 00Z cycles only (the analysis that starts each daily nowcast run;
+the later hours are the model's drift from it), scored against the same products as one more system beside the
+experiments. It is on HYCOM's 1/12&deg; tripolar grid: each of its points is
+assigned to the model cell with the nearest centre and averaged there, its
+file's own valid time is checked against the cycle, and its SSH, SSS, SST
+and ice concentration are then scored by the same code as an experiment's
+analysis, on its own valid cells. A nowcast has no background, so it is one
+line in the time series and the same column in both map rows. RTOFS-DA
+assimilates altimetry, satellite SST and ice concentration, so its ADT, SST
+and ice scores are not independent of those products.
 <b>WOA23</b> comparisons interpolate the climatology to the model levels
 and subtract; they are a full-depth but climatological reference. The
 <b>frontal</b> diagnostic maps geostrophic-current speed above one fixed
-threshold per region, in the Copernicus ADT and in each experiment, so
+threshold per region, in the Copernicus ADT and in each experiment (and in
+the RTOFS nowcast at 00Z, where configured), so
 placement and strength are read on the same footing; the one-dimensional
 axis offset in km is reported only for regions marked
 <code>axis_diagnostic</code>, and front position converges over weeks of
@@ -2478,6 +2534,7 @@ SEC_VERIF = r"""
   0&ndash;30&nbsp;&deg;C ramp, so the two are read together. Pick the product,
   then the cycle: the maps exist for every date the background views in
   section 04 do.</p>
+  ${rtofs_note}
   ${f_verif}
   ${f_verif_maps}
   ${f_fronts}

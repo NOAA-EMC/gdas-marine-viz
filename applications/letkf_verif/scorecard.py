@@ -211,29 +211,59 @@ def build(cfg, cycles):
 
     # ---- against the gridded analyses ---------------------------------------
     import lv_verif as LV
+    # RTOFS is scored only at 00Z, so with it present the section is taken
+    # at the latest cycle that has it, experiments included, to compare like
+    # with like; otherwise at the latest cycle, as the rest of the scorecard
+    vcyc = next((c for c in sorted(cycles, reverse=True)
+                 if P.get(cycles[c], 'state', LV.RTOFS, 'ocean', 'verif',
+                          default=None)), sorted(cycles)[-1])
+    vlast = cycles[vcyc]
     prods = [p for p in LV.PRODUCTS
-             if any(P.get(last, 'state', n, 'ocean', 'verif', p, default=None)
+             if any(P.get(vlast, 'state', n, 'ocean', 'verif', p, default=None)
                     for n in names)]
     if prods:
         L.append('## 4. Fit to gridded analyses (lower is better)')
         L.append('')
-        L.append('RMS(model - product) over the global ocean. ADT has the mean '
-                 'of each field removed over the points where both are valid, '
-                 'so its bias is zero by construction and only the RMS is '
-                 'meaningful.')
+        anomalies = [LV.PRODUCTS[p]['label'] for p in prods
+                     if LV.PRODUCTS[p].get('remove_mean')]
+        anomaly_note = ''
+        if anomalies:
+            anomaly_note = (
+                ' %s %s the mean of each field removed over the points '
+                'where both are valid, so %s bias is zero by construction '
+                'and only the RMS is meaningful.'
+                % (' and '.join(anomalies),
+                   'has' if len(anomalies) == 1 else 'have',
+                   'its' if len(anomalies) == 1 else 'their'))
+        L.append('RMS(model - product) over the global ocean at %s.%s'
+                 % (vcyc, anomaly_note))
+        has_rtofs = P.get(vlast, 'state', LV.RTOFS, 'ocean', 'verif',
+                          default=None)
+        if has_rtofs:
+            L.append('')
+            L.append('The %s column scores the operational RTOFS nowcast '
+                     'against the same products, on its own valid points. It '
+                     'is scored only at 00Z, the start of each daily nowcast '
+                     'run, so this section is taken at the latest cycle it '
+                     'was scored at, for every column. It '
+                     'has no background, so the one nowcast fills both rows. '
+                     'RTOFS assimilates altimetry, satellite SST and sea-ice '
+                     'concentration, so its ADT, SST and ice scores are not '
+                     'independent of those products.' % LV.RTOFS_LABEL)
         L.append('')
-        hdr = [ref] + others
+        hdr = [ref] + others + ([LV.RTOFS_LABEL] if has_rtofs else [])
         L.append('| product | state | ' + ' | '.join(hdr) + ' |')
         L.append('|---|---|' + '---|' * len(hdr))
         for p in prods:
             spec = LV.PRODUCTS[p]
             for state in LV.STATES:
                 def rms(n):
-                    return P.get(last, 'state', n, 'ocean', 'verif', p, state,
+                    return P.get(vlast, 'state', n, 'ocean', 'verif', p,
+                                 LV.RTOFS_STATE if n == LV.RTOFS else state,
                                  'global', 'rms')
                 r = rms(ref)
                 cells = [_fmt(r, 4)]
-                for n in others:
+                for n in others + ([LV.RTOFS] if has_rtofs else []):
                     v = rms(n)
                     pc = _pct(v, r)
                     cells.append('%s%s' % (_fmt(v, 4),

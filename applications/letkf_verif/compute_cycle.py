@@ -14,6 +14,7 @@ Everything downstream reads only the cache, so re-plotting is instant.
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -27,6 +28,7 @@ import lv_obsspace  # noqa: E402
 import lv_plot  # noqa: E402
 import lv_statespace  # noqa: E402
 import lv_tsdiag  # noqa: E402
+import lv_verif  # noqa: E402
 from lv_common import (Grid, ObsSet, join_obs, load_config,  # noqa: E402
                        open_workdir, release_workdir,
                        select_experiments)
@@ -168,6 +170,7 @@ def compute_cycle(cfg, cycle, grid, work, verbose=True):
            'map_stride': int(cfg.get('map_stride', 2)),
            'obs': {}, 'state': {}}
     maps = {}
+    verif_files = {}
 
     out['obs'], _, bins = observation_block(cfg, cycle, work, verbose)
 
@@ -175,6 +178,9 @@ def compute_cycle(cfg, cycle, grid, work, verbose=True):
         if verbose:
             print('  state %-32s' % e.name, end='', flush=True)
         res, m = lv_statespace.compute(grid, e, cycle, cfg)
+        tried = res.pop(lv_statespace.VERIF_FILES_KEY, None)
+        if tried is not None:
+            verif_files[e.name] = tried
         # the forcing the ocean/ice background was driven by, when the
         # coupled atmosphere's surface history is archived
         atm, am = lv_atmos.compute(grid, e, cycle, cfg, grid.regions(cfg),
@@ -194,8 +200,299 @@ def compute_cycle(cfg, cycle, grid, work, verbose=True):
                      (', bkg %s' % '+'.join(bkg)) if bkg else ', no background',
                      ', atmos' if atm else ''))
 
+    # the RTOFS nowcast against the same gridded products, beside the
+    # experiments: once per day, at 00Z, not per experiment
+    if lv_verif.rtofs_products(cfg) and lv_verif.rtofs_scored_at(cycle):
+        if verbose:
+            print('  state %-32s' % lv_verif.RTOFS, end='', flush=True)
+        _check_rtofs_name(cfg)
+        scores, m, tried = lv_statespace.rtofs_verification(grid, cycle, cfg)
+        if scores:
+            out['state'][lv_verif.RTOFS] = {'ocean': {'verif': scores}}
+        for k, v in m.items():
+            maps['%s/%s' % (lv_verif.RTOFS, k)] = v
+        verif_files[lv_verif.RTOFS] = tried
+        if verbose:
+            print(' scored against %s' % (', '.join(sorted(scores)) or 'nothing'))
+
     out['elapsed_sec'] = round(time.time() - t0, 1)
+    # carried out of band and written by run_one to its own file
+    out[VERIF_FILES_KEY] = verif_files
     return out, maps, bins
+
+
+# -- gridded products that arrive after their cycle was cached ---------------
+#
+# A cycle is cached once and never recomputed, but a product file can turn up
+# later: the RTOFS nowcast for a cycle reaches HPSS a day or two after it, so
+# a realtime run caches the newest cycles before their RTOFS files exist, and
+# a product newly added to the config has nothing in the cycles cached before
+# it. '<cycle>_verif.json' records, per experiment, the file each configured
+# product was scored from (None: there was none); a cycle whose record lacks
+# a product that now resolves is "stale", and run_one rescores just the
+# verification for it -- the level-0 background and increment and the
+# product files, seconds against minutes for a full pass. A cycle cached
+# before this record existed counts as having tried nothing, so it is
+# backfilled once.
+
+VERIF_FILES_KEY = '_verif_files'
+
+
+def _check_rtofs_name(cfg):
+    """RTOFS is cached beside the experiments under lv_verif.RTOFS; an
+    experiment of that name would be overwritten by it."""
+    if any(e.name == lv_verif.RTOFS for e in cfg['experiments']):
+        raise ValueError('an experiment is named %r, which the RTOFS nowcast '
+                         'is cached as; rename it' % lv_verif.RTOFS)
+
+
+def _verif_record_path(cfg, cycle):
+    return os.path.join(cfg['cache'], '%s_verif.json' % cycle)
+
+
+def _read_verif_record(cfg, cycle):
+    try:
+        with open(_verif_record_path(cfg, cycle)) as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_verif_record(cfg, cycle, rec):
+    p = _verif_record_path(cfg, cycle)
+    with open(p + '.tmp', 'w') as f:
+        json.dump(rec, f, indent=1, sort_keys=True)
+    os.replace(p + '.tmp', p)
+
+
+def _record_from_cache(cfg, cycle):
+    """The record a cycle cached before records existed would have had:
+    a product with scores was tried (from the file its scores name), any
+    other was not. Written out, so the cache JSON is read for this once."""
+    try:
+        with open(os.path.join(cfg['cache'], '%s.json' % cycle)) as f:
+            state = json.load(f).get('state') or {}
+    except (OSError, ValueError):
+        return None
+    rec = {}
+    for name, st in state.items():
+        verif = ((st or {}).get('ocean') or {}).get('verif') or {}
+        if name == lv_verif.RTOFS:
+            rec[name] = {}
+            for p, s in verif.items():
+                if isinstance(s, dict):
+                    rec[name][p] = {
+                        'rtofs_file': s.get('rtofs_file') or '',
+                        'product': lv_verif.reference_signature(
+                            cfg, p, cycle, lv_verif.PRODUCTS[p]),
+                    }
+        else:
+            rec[name] = {}
+            for p, s in verif.items():
+                if not isinstance(s, dict):
+                    continue
+                spec = lv_verif.PRODUCTS[p]
+                if spec.get('interp_time'):
+                    rec[name][p] = lv_verif.reference_signature(
+                        cfg, p, cycle, spec)
+                else:
+                    rec[name][p] = s.get('file') or ''
+    _write_verif_record(cfg, cycle, rec)
+    return rec
+
+
+def _is_final(old):
+    """A record that is not to be retried: '' (the product does not apply
+    to this experiment) or 'refused: ...' (its file failed the valid-time
+    check, which a rerun would only repeat)."""
+    return isinstance(old, str) and (old == '' or old.startswith('refused:'))
+
+
+def _neighbour_arrived(cfg, cycle, p):
+    """For a time-interpolated product: whether the neighbouring day's file
+    is newer than the cycle's cache, i.e. arrived after it was scored."""
+    if not lv_verif.PRODUCTS[p].get('interp_time'):
+        return False
+    parts = lv_verif.product_paths_in_time(cfg, p, cycle)
+    try:
+        scored = os.path.getmtime(os.path.join(cfg['cache'],
+                                               '%s.json' % cycle))
+    except OSError:
+        return True
+    for path, _w in parts[1:]:
+        try:
+            if os.path.getmtime(path) > scored:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _reference_current(cfg, cycle, p, old, current):
+    """Whether the recorded reference ``old`` still stands against the
+    inputs the product resolves to now (``current``, reference_signature).
+
+    None was never resolved, so is retried once a file exists; '' and
+    'refused: ...' are final. A plain file name from before signatures
+    is current when it names the same principal file and, for a
+    time-interpolated product, no neighbouring day's file has arrived
+    since the cycle was cached -- so the change of record format does not
+    by itself rescore every cached cycle.
+    """
+    if current is None or old == current or _is_final(old):
+        return True
+    if old is None:
+        return False
+    if isinstance(old, str) and isinstance(current, list) and current:
+        return (old == current[0][0]
+                and not _neighbour_arrived(cfg, cycle, p))
+    return False
+
+
+def verif_stale(cfg, cycle):
+    """Experiments whose cached cycle could now be scored against a
+    configured product it was not scored against when it was cached."""
+    conf = lv_verif.configured(cfg)
+    if not conf or not is_cached(cfg, cycle):
+        return []
+    if os.path.exists(_verif_record_path(cfg, cycle)):
+        rec = _read_verif_record(cfg, cycle)
+    else:
+        rec = _record_from_cache(cfg, cycle)
+        if rec is None:
+            return []
+    out = []
+    signatures = {}
+
+    def signature(p):
+        # globs: resolved once per product, not once per experiment
+        if p not in signatures:
+            signatures[p] = lv_verif.reference_signature(
+                cfg, p, cycle, lv_verif.PRODUCTS[p])
+        return signatures[p]
+
+    # only experiments this cache holds: another experiment's cycle, or one
+    # added to the registry since, has nothing here to rescore
+    for e in cfg['experiments']:
+        if e.name not in rec:
+            continue
+        tried = rec[e.name] or {}
+        if any(not _reference_current(cfg, cycle, p, tried.get(p),
+                                      signature(p)) for p in conf):
+            out.append(e.name)
+    # RTOFS needs its own file and the product's; a cycle cached before RTOFS
+    # was configured has no record of it and is scored once
+    rprods = lv_verif.rtofs_products(cfg)
+    if rprods and not lv_verif.rtofs_scored_at(cycle):
+        # scored here before RTOFS was limited to 00Z: dropped once
+        if lv_verif.RTOFS in rec:
+            out.append(lv_verif.RTOFS)
+    elif rprods:
+        tried = rec.get(lv_verif.RTOFS) or {}
+        for p in rprods:
+            rpath = lv_verif.rtofs_path(cfg, p, cycle)
+            if rpath is None or signature(p) is None:
+                continue
+            old = tried.get(p)
+            if isinstance(old, dict):
+                # the RTOFS file and the product's inputs, as scored
+                ok = (old.get('rtofs_file') == os.path.basename(rpath)
+                      and _reference_current(cfg, cycle, p,
+                                             old.get('product'), signature(p)))
+            elif isinstance(old, str) and not _is_final(old):
+                # a record from before product signatures: the RTOFS file
+                # alone; the product is judged as a legacy record of it
+                ok = (old == os.path.basename(rpath)
+                      and not _neighbour_arrived(cfg, cycle, p))
+            else:
+                ok = old is not None
+            if not ok:
+                out.append(lv_verif.RTOFS)
+                break
+    return out
+
+
+def _verif_map_key(name, key):
+    """The product a '<exp>/<realm>/verif/<key>' map belongs to, or None."""
+    parts = key.split('/', 3)
+    if len(parts) != 4 or parts[0] != name or parts[2] != 'verif':
+        return None
+    m = re.match(r'(.+?)_(obs|bkg|ana)(_diff)?_k\d+$', parts[3])
+    return m.group(1) if m else None
+
+
+def refresh_verif(cfg, cycle, grid, names, verbose=True):
+    """Rescore only the gridded-product verification of a cached cycle.
+
+    New scores replace a product's old ones; a product not rescored this
+    time (its file since removed, say) keeps what the cache already had.
+    Returns the products newly scored, per experiment.
+    """
+    jpath = os.path.join(cfg['cache'], '%s.json' % cycle)
+    mpath = os.path.join(cfg['cache'], '%s_maps.npz' % cycle)
+    with open(jpath) as f:
+        data = json.load(f)
+    maps = {}
+    if os.path.exists(mpath):
+        with np.load(mpath) as z:
+            maps = {k: z[k] for k in z.files}
+    rec = _read_verif_record(cfg, cycle)
+    regions = grid.regions(cfg)
+    stride = int(data.get('map_stride', cfg.get('map_stride', 2)))
+    done = {}
+    jobs = [
+        (e.name, lambda e=e: lv_statespace.verification(
+            grid, e, cycle, cfg, regions, stride))
+        for e in cfg['experiments']
+        if e.name in names and e.name in data.get('state', {})]
+    if lv_verif.RTOFS in names and not lv_verif.rtofs_scored_at(cycle):
+        _check_rtofs_name(cfg)
+        # RTOFS is scored only at 00Z: drop what an older run cached here
+        data.get('state', {}).pop(lv_verif.RTOFS, None)
+        maps = {k: v for k, v in maps.items()
+                if not k.startswith(lv_verif.RTOFS + '/')}
+        rec.pop(lv_verif.RTOFS, None)
+        done[lv_verif.RTOFS] = []
+        if verbose:
+            print('  verif %-32s dropped (scored at 00Z only)' % lv_verif.RTOFS)
+    elif lv_verif.RTOFS in names:
+        _check_rtofs_name(cfg)
+        jobs.append((lv_verif.RTOFS, lambda: lv_statespace.rtofs_verification(
+            grid, cycle, cfg, regions, stride)))
+    for name, score in jobs:
+        scores, vmaps, tried = score()
+        blk = data.setdefault('state', {}).setdefault(name, {}) \
+                  .setdefault('ocean', {})
+        old = blk.get('verif') or {}
+        for p, s in old.items():
+            if p not in scores:
+                scores[p] = s
+                if tried.get(p) is None:
+                    tried[p] = (s or {}).get('file', '') if isinstance(s, dict) else ''
+        if scores:
+            blk['verif'] = scores
+        new = set(scores) - set(old) | {p for p in scores if p in old
+                                        and scores[p] is not old[p]}
+        for k in [k for k in maps if _verif_map_key(name, k) in new]:
+            del maps[k]
+        for k, v in vmaps.items():
+            maps['%s/%s' % (name, k)] = v
+        rec[name] = tried
+        done[name] = sorted(new)
+        if verbose:
+            print('  verif %-32s %s' % (name, ', '.join(sorted(new)) or '-'))
+    if not (data['state'].get(lv_verif.RTOFS) or {}).get('ocean', {}).get('verif'):
+        data['state'].pop(lv_verif.RTOFS, None)
+    tmp = jpath + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(_jsonable(data), f, indent=1)
+    os.replace(tmp, jpath)
+    if maps:
+        np.savez_compressed(mpath + '.tmp.npz', **maps)
+        os.replace(mpath + '.tmp.npz', mpath)
+    _write_verif_record(cfg, cycle, rec)
+    return done
 
 
 def _obsbins_current(bpath):
@@ -249,7 +546,31 @@ def rejoin_current(cfg, cycle):
             and _obsbins_current(bpath)    # an older join predates the bins
             and _tsdiag_current(tpath)     # ... or the T-S pairs
             and (not sources or os.path.getmtime(jpath)
-                 > max(map(os.path.getmtime, sources))))
+                 > max(map(os.path.getmtime, sources)))
+            and not _page_has_stale_rtofs(cycle, jpath))
+
+
+def _page_rtofs_unwanted(cfg, cycle):
+    """RTOFS in the page cache's own copy of a cycle is not to be kept:
+    there are source caches (which carry RTOFS wherever it belongs) or the
+    cycle is not one RTOFS is scored at."""
+    return bool(cfg['caches'][1:]) or not lv_verif.rtofs_scored_at(cycle)
+
+
+def _page_has_stale_rtofs(cycle, jpath):
+    """The page cache holds RTOFS at a cycle RTOFS is no longer scored at
+    (cached before the 00Z-only rule), so the join must be redone to drop
+    it. A source newer than the page is caught by the mtime test already."""
+    if lv_verif.rtofs_scored_at(cycle):
+        return False
+    with open(jpath, 'rb') as f:
+        if ('"%s"' % lv_verif.RTOFS).encode() not in f.read():
+            return False                   # cheap: most pages never had it
+    try:
+        with open(jpath) as f:
+            return lv_verif.RTOFS in (json.load(f).get('state') or {})
+    except (OSError, ValueError):
+        return False
 
 
 def rejoin_one(cfg, cycle, work, verbose=True, force=False):
@@ -265,11 +586,22 @@ def rejoin_one(cfg, cycle, work, verbose=True, force=False):
     if not force and rejoin_current(cfg, cycle):
         return 'cached', 'join newer than its sources (--force to redo)'
     merged = None
-    for root in cfg['caches']:
+    # The source caches first, the page cache (cfg['caches'][0], which this
+    # writes) last. merge_cycle keeps the FIRST copy of each experiment's
+    # state, and the obs block is rebuilt below whatever the order, so the
+    # page cache's own copy must only fill in for an experiment no source
+    # has: read first, it shadowed every source for good once written, and a
+    # recomputed or rescored cycle never reached the page.
+    for root in cfg['caches'][1:] + cfg['caches'][:1]:
         p = os.path.join(root, '%s.json' % cycle)
         if os.path.exists(p):
             with open(p) as f:
-                merged = lv_plot.merge_cycle(merged, json.load(f))
+                data = json.load(f)
+            if root == cfg['caches'][0] and _page_rtofs_unwanted(cfg, cycle):
+                # the sources alone decide RTOFS: the page's copy filling in
+                # would carry one scored before the 00Z-only rule forever
+                data.get('state', {}).pop(lv_verif.RTOFS, None)
+            merged = lv_plot.merge_cycle(merged, data)
     if merged is None:
         return 'absent', 'nothing cached for this cycle'
 
@@ -293,7 +625,13 @@ def run_one(cfg, cycle, grid, work, force=False, verbose=True,
     """Compute and cache one cycle. Returns (status, detail)."""
     jpath = os.path.join(cfg['cache'], '%s.json' % cycle)
     if not force and is_cached(cfg, cycle):
-        return 'cached', 'already computed (--force to redo)'
+        stale = verif_stale(cfg, cycle)
+        if not stale:
+            return 'cached', 'already computed (--force to redo)'
+        done = refresh_verif(cfg, cycle, grid, stale, verbose)
+        return 'ok', '%s (verification rescored: %s)' % (jpath, '; '.join(
+            '%s %s' % (n, ','.join(p) or 'nothing new')
+            for n, p in done.items()))
 
     # NOT gated on cycle_is_present() here: that only checks each
     # experiment's OWN analysis directory for this cycle, but a var-kind
@@ -307,6 +645,7 @@ def run_one(cfg, cycle, grid, work, force=False, verbose=True,
     # whole cycle up front on analysis-directory presence discarded that
     # background before it was ever looked for.
     out, maps, bins = compute_cycle(cfg, cycle, grid, work, verbose)
+    verif_files = out.pop(VERIF_FILES_KEY, {})
     has_state = any(r.get('has_background') or r.get('has_increment')
                     for exp_state in out['state'].values()
                     for r in exp_state.values() if isinstance(r, dict))
@@ -325,6 +664,9 @@ def run_one(cfg, cycle, grid, work, force=False, verbose=True,
         np.savez_compressed(mp + '.tmp.npz', **maps)
         os.replace(mp + '.tmp.npz', mp)
     write_obsbins(cfg, cycle, bins)
+    # after the cache it describes, so a record never names a cycle that
+    # is not cached; without one the cycle is simply rescored once
+    _write_verif_record(cfg, cycle, verif_files)
     if not keep_work:
         # the extracted observations are ~1 GB per cycle and nothing
         # downstream reads them; only the cache is needed from here on

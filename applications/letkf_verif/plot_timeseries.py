@@ -421,6 +421,13 @@ def fig_obs_fit(cycles, cfg):
     return written
 
 
+# The RTOFS nowcast's line: one per panel (a nowcast has no background), in
+# the neutral ink the WOA reference uses elsewhere, so it reads as the
+# operational system rather than as one more experiment
+RTOFS_STYLE = dict(color=P.INK2, lw=1.6, mfc=P.INK2, mec=P.SURFACE, mew=0.8,
+                   zorder=4)
+
+
 def fig_verif_series(cycles, cfg):
     """Fit to the gridded products against cycle, one figure per region.
 
@@ -453,18 +460,33 @@ def fig_verif_series(cycles, cfg):
         return np.array([P.get(cycles[c], 'state', n, 'ocean', 'verif', p, st,
                                reg, 'rms') for c in order], dtype='f8')
 
+    # At most four panels a row, so a product added later wraps rather than
+    # squeezing the rest
+    ncol = min(4, len(prods))
+    nrow = (len(prods) + ncol - 1) // ncol
     written = []
     for reg in regions:
-        fig, axes = plt.subplots(1, len(prods),
-                                 figsize=(4.2 * len(prods), 3.4),
+        fig, axes = plt.subplots(nrow, ncol,
+                                 figsize=(4.2 * ncol, 3.4 * nrow),
                                  squeeze=False)
+        for ax in axes.ravel()[len(prods):]:
+            ax.set_visible(False)
         drawn = False
         for c, p in enumerate(prods):
             spec = LV.PRODUCTS[p]
-            ax = axes[0][c]
+            ax = axes[c // ncol][c % ncol]
             series = {n: (rms(n, p, 'bkg', reg), rms(n, p, 'ana', reg))
                       for n in names}
-            if not _time_lines(ax, t, series, col, single):
+            lines = _time_lines(ax, t, series, col, single)
+            # the RTOFS nowcast against the same product, where it was scored
+            rt = rms(LV.RTOFS, p, LV.RTOFS_STATE, reg)
+            if np.any(np.isfinite(rt)):
+                tt, vv = _finite(t, rt)
+                ax.plot(tt, vv, marker='s', ms=5 if single else 3.5,
+                        ls='none' if single else '-', label=LV.RTOFS_LABEL,
+                        **RTOFS_STYLE)
+                lines = True
+            if not lines:
                 ax.set_visible(False)
                 continue
             drawn = True
@@ -481,8 +503,11 @@ def fig_verif_series(cycles, cfg):
         if not single:
             _date_labels(fig, axes, t)
         fig.suptitle('%s: fit to gridded analyses, solid background / '
-                     'dashed analysis%s'
+                     'dashed analysis%s%s'
                      % (reg.replace('_', ' '),
+                        ' / grey %s' % LV.RTOFS_LABEL
+                        if any(P.get(d, 'state', LV.RTOFS, default=None)
+                               for d in cycles.values()) else '',
                         '  (single cycle - add cycles to see evolution)'
                         if single else ''),
                      y=1.03, fontsize=11.5, color=P.INK)

@@ -124,7 +124,7 @@ Everything lands under `--outdir`.
 | `cycles:` | An explicit list, or `{start, stop, step}` with an inclusive stop |
 | `grid:` | soca gridspec, or a ~7 MB slim copy made by `make_gridfile.py` |
 | `regions:` | Named lat/lon boxes for the regional profiles; `global` is always included |
-| `verification:` | One directory per gridded product — they come from unrelated archives, so each names its own. `adt`, `sss`, `sst` and `icec` (OSTIA sea-ice fraction against `aice_h`); an experiment with no ocean history is scored for SST/SSS from the `sst_h`/`sss_h` in its sea-ice history |
+| `verification:` | One directory per gridded product — they come from unrelated archives, so each names its own. `adt`, `sss`, `sst` and `icec` (OSTIA sea-ice fraction against `aice_h`); an experiment with no ocean history is scored for SST/SSS from the `sst_h`/`sss_h` in its sea-ice history. `rtofs:` (the directory `display_diags/get_hpss_rtofs.py` downloads into) scores the operational RTOFS nowcast against the same products, drawn beside the experiments as a grey line and a last map column: its SSH, SSS, SST and ice concentration, binned from HYCOM's 1/12&deg; grid into the model cells (needs scipy), at 00Z cycles only (the analysis that starts each daily nowcast run; 06/12/18Z are the model's drift from it and score worse through the day) whose nowcast file is on disk, SSH with the mean removed as the model's is. It has no background, so it fills both the background and analysis rows. RTOFS assimilates altimetry, SST and ice itself, so those three scores are not independent of the products |
 | `obs_bins:` | `deg` (bin spacing), `insitu_deg` (the in situ types' spacing, never finer than `deg`; default 3), `limits` (colour-scale bounds per obs type or prefix), `layers` (depth layers the profile types' maps are also binned in; default 0–10 m, 0–300 m, 300 m–bottom) for the binned departures (section 09) |
 | `frontal_analysis:` | Optional ADT-gradient diagnostic for the `--hours` cycles; configures current boxes and shared absolute speed thresholds. Each var experiment also needs `analysis_pattern:` for its written ocean analysis state; an LETKF without one falls back to its ensemble-mean prior + increment. |
 | `ts_diagram:` | `depth_ranges` (m, `[[top, bottom], ...]`; default 0&ndash;6000, 0&ndash;500 and 500&ndash;2000 m) the T&ndash;S diagrams are drawn for (section 13); regions are `global` plus the basins and `regions:` boxes. A view setting, so it needs no recompute |
@@ -184,7 +184,12 @@ dry-runs the driver.
 Because every stage caches per cycle and per figure, a daily run costs the new
 cycles (about 4 min each in stage 1, in one parallel wave) plus a few minutes of
 stage 2; a cycle that arrives late (an archive fetched afterwards) is picked up
-by the next run, since absent cycles are never cached.
+by the next run, since absent cycles are never cached. A gridded-product file
+that arrives late works the same way: each cycle's `<cycle>_verif.json`
+records the file every product was scored from, and a cached cycle missing a
+product whose file has since appeared (RTOFS reaches HPSS a day or two after
+its cycle; a product newly added to the config has never been scored) gets
+just its verification rescored, and then its page join is redone.
 
 ### HPSS retrieval followed by comparisons
 

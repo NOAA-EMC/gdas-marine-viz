@@ -59,7 +59,7 @@ from matplotlib.transforms import ScaledTranslation  # noqa: E402
 import lv_fronts as LF  # noqa: E402
 import lv_verif as LV  # noqa: E402
 from lv_common import Fresh, load_config  # noqa: E402
-from lv_plot import DIVERGING, SEQ_BKG, slug  # noqa: E402
+from lv_plot import DIVERGING, INK2, SEQ_BKG, slug  # noqa: E402
 
 LAND = '#e7e3db'
 COAST = '#8d8878'
@@ -76,8 +76,11 @@ DENSITY_BLOCK_DEG = 2.0
 
 # Copernicus is drawn in near-black against the experiments' tab10 colours: it
 # is the shared reference on every panel, not one series among several.
+# The RTOFS nowcast is the operational benchmark beside the experiments, in
+# the grey it has in the section-06 time series.
 STYLE = {'copernicus': dict(color='#101010', label='Copernicus L4'),
-         'ostia': dict(color='#101010', label='OSTIA')}
+         'ostia': dict(color='#101010', label='OSTIA'),
+         LV.RTOFS: dict(color=INK2, label=LV.RTOFS_LABEL)}
 
 # SSH figure. Streamlines go from thin light grey to thick black as speed
 # rises to STREAM_TOP_FACTOR x the region's threshold. Drawing time grows
@@ -95,6 +98,12 @@ def _keys(result, labels):
 
 def _label(key, labels):
     return STYLE.get(key, {}).get('label', labels.get(key, key))
+
+
+def _and_rtofs(result):
+    """The subtitle's mention of the RTOFS column, when the box has one."""
+    return (' and the %s' % LV.RTOFS_LABEL
+            if LV.RTOFS in result.get('speed', {}) else '')
 
 
 def _headline(figure, title, subtitle, title_pt=15):
@@ -308,9 +317,10 @@ def sst_map(name, result, figs, cycle, labels, tag=''):
               'sea surface temperature  ($^\\circ$C)')
     _headline(figure, '%s: sea surface temperature' % name,
               'Cycle %s. OSTIA foundation SST (daily, interpolated in time to '
-              'the cycle) beside each analysis at the surface level%s.'
-              % (cycle, '; outline: geostrophic speed at or above the shared '
-                        'threshold' if outline else ''))
+              'the cycle) beside each analysis at the surface level%s%s.'
+              % (cycle, _and_rtofs(result),
+                 '; outline: geostrophic speed at or above the shared '
+                 'threshold' if outline else ''))
     figure.subplots_adjust(left=.05, right=.985, bottom=.16, top=.80,
                            wspace=.12, hspace=.20)
     path = os.path.join(figs, 'front_sst_%s%s.png' % (slug(name), tag))
@@ -379,9 +389,9 @@ def ssh_map(name, result, figs, cycle, labels, tag=''):
               'sea surface height minus box mean  (m)')
     smooth_deg = LF.SSH_SMOOTH_SIGMA * LF.GRID_STEP_DEG
     _headline(figure, '%s: sea surface height and geostrophic currents' % name,
-              'Cycle %s. Copernicus L4 ADT beside each analysis, box mean '
+              'Cycle %s. Copernicus L4 ADT beside each analysis%s, box mean '
               'removed, smoothed over %.1f$^\\circ$; %s.'
-              % (cycle, smooth_deg,
+              % (cycle, _and_rtofs(result), smooth_deg,
                  'streamlines: geostrophic flow, width and darkness '
                  'growing with speed up to %.2f m s$^{-1}$' % top
                  if streams else
@@ -423,9 +433,12 @@ def strong_current_map(name, result, figs, cycle, labels, tag=''):
                              cmap='Blues', vmin=0, vmax=vmax, shading='auto',
                              transform=ccrs.PlateCarree(), rasterized=True)
         if np.any(strong):
+            # the reference in black, every system it is compared with in
+            # red (RTOFS's grey would vanish on the darkest blues)
             axis.contour(result['tlon'], result['tlat'], strong.astype(float),
                          levels=[0.5],
-                         colors=[STYLE.get(key, {}).get('color', '#b23a2f')],
+                         colors=['#101010' if key == 'copernicus'
+                                 else '#b23a2f'],
                          linewidths=2.0, transform=ccrs.PlateCarree(), zorder=5)
         finite = np.isfinite(speed)
         fraction = 100 * np.mean(strong[finite]) if np.any(finite) else 0.0
@@ -513,6 +526,8 @@ def _cycle_key(cfg, regions, present_c, cycle, tag):
               LV.product_path(cfg, 'sst', cycle), cfg['grid']] + [
         path for e in cfg['experiments'] if e.name in present_c
         for path in e.analysis_parts(cycle)]
+    # a cycle drawn before its RTOFS nowcast reached disk is redrawn with it
+    inputs += list(LF.rtofs_paths(cfg, cycle) or [])
     return inputs, {'regions': sorted(regions), 'tag': tag}
 
 
@@ -520,6 +535,10 @@ def _draw_cycle(cfg, regions, present_c, cycle, tag, names, labels, figs,
                 single):
     """Every figure of one cycle; returns (paths written, metric rows)."""
     results = LF.run(cfg, regions, cycle, present_c)
+    if any(LV.RTOFS in r['speed'] for r in results.values()):
+        # last, after the experiments, in every panel row and the metrics
+        names = list(names) + [LV.RTOFS]
+        labels = dict(labels, **{LV.RTOFS: LV.RTOFS_LABEL})
     cycle_rows = LF.metrics(results, names)
     if single:
         LF.print_metrics(cycle_rows)

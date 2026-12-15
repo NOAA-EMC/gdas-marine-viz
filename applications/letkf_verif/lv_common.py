@@ -482,6 +482,39 @@ def view_hash(cfg):
     return hashlib.sha1(blob).hexdigest()[:12]
 
 
+def code_deps(script, root=None):
+    """``script`` and every module of this application (a .py in ``root``,
+    by default the script's own directory, where Python looks first) it
+    imports, directly or through another, as sorted absolute paths.
+
+    Read from the source (imports inside functions included), not from
+    sys.modules: a forked worker and its parent must agree on the list, or
+    a figure recorded by one never matches what the other checks.
+    """
+    import ast
+    root = root or os.path.dirname(os.path.abspath(script))
+    seen, todo = set(), [os.path.abspath(script)]
+    while todo:
+        path = todo.pop()
+        if path in seen or not os.path.exists(path):
+            continue
+        seen.add(path)
+        with open(path) as f:
+            tree = ast.parse(f.read(), path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module or '']
+            else:
+                continue
+            for name in names:
+                dep = os.path.join(root, name.split('.')[0] + '.py')
+                if os.path.exists(dep):
+                    todo.append(os.path.abspath(dep))
+    return sorted(seen)
+
+
 class Fresh:
     """Skip figures whose inputs have not changed since they were drawn.
 
@@ -493,7 +526,10 @@ class Fresh:
     the files it wrote. ``ok(key, inputs, params)`` says whether that unit
     can be skipped: same inputs, same params, every output still there.
     ``force`` (a --force flag) ignores the records; an edit to the plot
-    script itself counts as an input, so code changes redraw too.
+    script, or to any module of this application it imports (code_deps),
+    counts as an input, so code changes redraw too. Only the script used
+    to count, so a fix in the lv_ module that does a stage's computation
+    (lv_fronts for plot_fronts, say) left every figure as it was.
 
     Records are held in memory and written by ``save()`` -- call it at the
     end of the stage, and after merging what parallel workers return.
@@ -503,7 +539,7 @@ class Fresh:
         self.path = os.path.join(cfg['figs'], '.fresh-%s.json' % stage)
         self.force = force
         self.view = view_hash(cfg)
-        self.always = [script] if script else []
+        self.always = code_deps(script) if script else []
         self.always.append(os.path.join(HERE, 'lv_plot.py'))
         self.records = {}
         if os.path.exists(self.path) and not force:

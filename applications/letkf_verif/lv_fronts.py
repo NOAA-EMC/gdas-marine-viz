@@ -64,6 +64,15 @@ EQUATOR_MASK_DEG = 2.0
 # strong-current mask and every metric keep the unsmoothed field.
 SSH_SMOOTH_SIGMA = 4
 
+# The RTOFS nowcast on the working grid (RtofsSurface): a plane fitted to
+# the nearest RTOFS_NEIGHBOURS points within 2 x RTOFS_REACH_DEG of each
+# cell, and how far a cell's nearest ocean point may be before the cell is
+# land. RTOFS points are <= 0.08 deg apart, so an ocean cell always has one
+# within 0.12 deg and 4-8 within 0.24.
+RTOFS_NEIGHBOURS = 8
+RTOFS_REACH_DEG = 0.12
+RTOFS_CHUNK = 250000           # working-grid cells regridded at a time
+
 
 def _regions(spec):
     """Validate and normalize ``frontal_analysis.regions``."""
@@ -189,6 +198,131 @@ def ostia_sst(cfg, cycle):
         wsum[ok] += w
     with np.errstate(invalid='ignore', divide='ignore'):
         return (np.where(wsum > 0, acc / wsum, np.nan) - 273.15, lat, lon)
+
+
+def rtofs_paths(cfg, cycle):
+    """(ssh file, sst file) of the RTOFS nowcast valid at the cycle, or None
+    when RTOFS is not configured, not scored at this hour (lv_verif.
+    RTOFS_HOURS) or either file is not on disk yet."""
+    if LV.rtofs_dir(cfg) is None or not LV.rtofs_scored_at(cycle):
+        return None
+    paths = LV.rtofs_path(cfg, 'adt', cycle), LV.rtofs_path(cfg, 'sst', cycle)
+    return paths if all(paths) else None
+
+
+class RtofsSurface:
+    """The RTOFS nowcast's SSH and SST, ready to be put on any region box.
+
+    RTOFS is HYCOM's 1/12-degree tripolar grid, separable only south of
+    ~47N, and the Labrador box reaches 67N; so rather than the separable
+    lookup the model gets, every ocean point goes into one KD-tree on the
+    sphere, and each working-grid cell takes the value at its centre of a
+    plane fitted (inverse-distance weighted) to its nearest points. Like
+    the bilinear interpolation the model and Copernicus get, that is exact
+    for a field varying linearly, which matters here: the strong-current
+    mask is drawn from the unsmoothed gradient, and a plain weighted mean
+    -- not exact for a slope -- put up to 16% speckle into the speed.
+    A cell with no ocean point within RTOFS_REACH_DEG stays NaN (land); one
+    whose neighbours cannot fix a plane (fewer than 3, or in a line, as on
+    a one-point-wide channel) takes their weighted mean instead.
+    """
+
+    def __init__(self, ssh_path, sst_path, cycle):
+        from scipy.spatial import cKDTree
+        fields = {}
+        for key, path, prod in (('ssh', ssh_path, 'adt'),
+                                ('sst', sst_path, 'sst')):
+            spec = LV.RTOFS_FIELDS[prod]
+            with nc.Dataset(path) as dataset:
+                # raises lv_verif.ProductTimeError for a file not valid at
+                # the cycle, as the verification does
+                LV._check_valid_time(dataset, path, cycle)
+                lat = np.asarray(dataset[spec['lat']][:], float)
+                lon = np.asarray(dataset[spec['lon']][:], float)
+                fields[key] = LV._read(dataset, spec['var'], spec['idx'])
+        # the boxes stop at 72S and 67N; a margin beyond them, and nothing
+        # of the cap
+        keep = (np.isfinite(fields['ssh']) & (lat > -75) & (lat < 72))
+        self.ssh = fields['ssh'][keep]
+        self.sst = fields['sst'][keep]
+        self.lat = lat[keep]
+        self.lon = lon[keep]
+        self.tree = cKDTree(LV._unit_xyz(self.lat, self.lon))
+
+    def on_box(self, tlat, tlon):
+        """{'ssh': ..., 'sst': ...} on the box's (tlat, tlon) working grid."""
+        lat2, lon2 = np.meshgrid(tlat, tlon, indexing='ij')
+        t_lat, t_lon = lat2.ravel(), lon2.ravel()
+        out = {'ssh': np.empty(t_lat.size), 'sst': np.empty(t_lat.size)}
+        # in chunks: the Global box has 2.8M cells, and its per-neighbour
+        # arrays in one piece took a worker past 3.7 GB
+        for s in range(0, t_lat.size, RTOFS_CHUNK):
+            part = self._on_points(t_lat[s:s + RTOFS_CHUNK],
+                                   t_lon[s:s + RTOFS_CHUNK])
+            for key in out:
+                out[key][s:s + RTOFS_CHUNK] = part[key]
+        return {key: v.reshape(lat2.shape) for key, v in out.items()}
+
+    def _on_points(self, t_lat, t_lon):
+        """on_box() for flat arrays of cell centres."""
+        def chord(deg):
+            return 2.0 * np.sin(np.deg2rad(deg) / 2.0)
+        dist, idx = self.tree.query(LV._unit_xyz(t_lat, t_lon),
+                                    k=RTOFS_NEIGHBOURS,
+                                    distance_upper_bound=chord(
+                                        2 * RTOFS_REACH_DEG))
+        found = np.isfinite(dist)
+        sea = dist[:, 0] <= chord(RTOFS_REACH_DEG)
+        idx = np.where(found, idx, 0)
+        # neighbour offsets in degrees on the local tangent plane
+        dy = self.lat[idx] - t_lat[:, None]
+        dx = (((self.lon[idx] - t_lon[:, None] + 180.0) % 360.0) - 180.0) \
+            * np.cos(np.deg2rad(t_lat))[:, None]
+        weight = np.where(found, 1.0 / np.maximum(dist, 1e-9), 0.0)
+        out = {}
+        for key in ('ssh', 'sst'):
+            values = getattr(self, key)[idx]
+            ok = found & np.isfinite(values)
+            out[key] = np.where(sea, _plane_at_centre(
+                np.where(ok, weight, 0.0), dx, dy,
+                np.where(ok, values, 0.0)), np.nan)
+        return out
+
+
+def _plane_at_centre(w, dx, dy, v):
+    """Per row, the weighted least-squares plane a + b*dx + c*dy through
+    the points (dx, dy, v), evaluated at the origin (a). Rows whose points
+    cannot fix a plane get their weighted mean; rows with no weight, NaN."""
+    basis = np.stack([np.ones_like(dx), dx, dy], axis=-1)          # n,k,3
+    normal = np.einsum('nk,nki,nkj->nij', w, basis, basis)          # n,3,3
+    rhs = np.einsum('nk,nki,nk->ni', w, basis, v)                   # n,3
+    wsum = w.sum(axis=1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        mean = np.where(wsum > 0, (w * v).sum(axis=1) / wsum, np.nan)
+    # well-posed: >= 3 points not in a line. The determinant is scaled by
+    # the weight and the neighbours' spread (deg^4) so the test is
+    # independent of both; collinear points give ~0.
+    npts = (w > 0).sum(axis=1)
+    spread = np.einsum('nk,nk->n', w, dx * dx + dy * dy) / np.maximum(wsum, 1e-300)
+    det = np.linalg.det(normal)
+    good = (npts >= 3) & (np.abs(det) > 1e-3 * wsum ** 3 * spread ** 2)
+    out = mean.copy()
+    if good.any():
+        out[good] = np.linalg.solve(normal[good], rhs[good][..., None])[:, 0, 0]
+    return out
+
+
+def rtofs_surface(cfg, cycle):
+    """RtofsSurface for the cycle, or None (see rtofs_paths), with the
+    reason printed when the files exist but cannot be used."""
+    paths = rtofs_paths(cfg, cycle)
+    if paths is None:
+        return None
+    try:
+        return RtofsSurface(paths[0], paths[1], cycle)
+    except LV.ProductTimeError as exc:
+        print('  ! frontal analysis without %s: %s' % (LV.RTOFS, exc))
+        return None
 
 
 def copernicus_adt(path):
@@ -327,7 +461,9 @@ def run(cfg, regions, cycle, experiment_names=None):
     """Analyze each region at one cycle and return plot-ready arrays.
 
     ``experiment_names`` restricts the experiments to those check_cycle()
-    found an analysis file for; the default is every registered one.
+    found an analysis file for; the default is every registered one. The
+    RTOFS nowcast, where configured and on disk for the cycle (00Z only,
+    as in the verification), is one more key, lv_verif.RTOFS, beside them.
     """
     grid = load_model_grid(cfg['grid'])
     experiments = {experiment.name: experiment
@@ -340,6 +476,7 @@ def run(cfg, regions, cycle, experiment_names=None):
              for key, experiment in experiments.items()}
     model_sst = {key: model_field(paths, grid, 'Temp')
                  for key, paths in parts.items()}
+    rtofs = rtofs_surface(cfg, cycle)
     results = {}
     for name, region in regions.items():
         lat0, lat1 = region['lat']
@@ -353,6 +490,9 @@ def run(cfg, regions, cycle, experiment_names=None):
         fields.update({key: regrid(model_ssh(paths, grid),
                                    grid['lat'], grid['lon'], tlat, tlon)
                        for key, paths in parts.items()})
+        rbox = rtofs.on_box(tlat, tlon) if rtofs is not None else None
+        if rbox is not None:
+            fields[LV.RTOFS] = rbox['ssh']
         speed, strong, components = {}, {}, {}
         ssh, flow = {}, {}
         for key, eta in fields.items():
@@ -383,6 +523,8 @@ def run(cfg, regions, cycle, experiment_names=None):
             sst['ostia'] = regrid(ostia[0], ostia[1], ostia[2], tlat, tlon)
         sst.update({key: regrid(fld, grid['lat'], grid['lon'], tlat, tlon)
                     for key, fld in model_sst.items()})
+        if rbox is not None:
+            sst[LV.RTOFS] = rbox['sst']
         results[name] = dict(
             cfg=region, tlat=tlat, tlon=tlon, offsets=offsets,
             speed=speed, strong_mask=strong, axes=axes, peaks=peaks,
