@@ -225,7 +225,7 @@ def test_failed_extraction_preserves_tracker(tmp_path, monkeypatch):
     tracker = write(tmp_path / 'cycles.yaml', "last_extracted_cycle: '2024010100'\n")
     listing = tmp_path / 'listing'
 
-    def command(cmd, check):
+    def command(cmd, check, **kwargs):
         if cmd[0] == 'hsi':
             write(listing, '/archive/2024010106\n')
         else:
@@ -235,6 +235,61 @@ def test_failed_extraction_preserves_tracker(tmp_path, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         get_hpss_arch.extract_last_dir('/archive', listing, tracker)
     assert yaml.safe_load(tracker.read_text())['last_extracted_cycle'] == '2024010100'
+
+
+# An excerpt of a real 'htar -tf' listing (gdasocean_analysis.tar, 2026010600)
+HTAR_LISTING = """\
+HTAR: -rw-rw-r--  user/da 4831489976 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/gdas.t00z.mom6_increment.i006.nc
+HTAR: -rw-rw-r--  user/da 4800000000 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/gdas.t00z.jedi_analysis.a006.nc
+HTAR: -rw-rw-r--  user/da 3800000000 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/gdas.t00z.jedi_increment.i006.nc
+HTAR: -rw-rw-r--  user/da 1979262976 2026-11-25 02:58  gdas.20260106/00/analysis/ice/20260105.210000.analysis.cice_model.res.nc
+HTAR: -rw-rw-r--  user/da 174000000 2026-11-25 02:58  gdas.20260106/00/analysis/ice/gdas.t00z.jedi_analysis.a006.nc
+HTAR: -rw-rw-r--  user/da 1185115479 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/bmatrix/gdas.t00z.bkgerr_parametric_stddev.nc
+HTAR: -rw-rw-r--  user/da 32967358 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/diags/insitu_salt_profile_argo.nc
+HTAR: -rw-rw-r--  user/da 12549454 2026-11-25 02:58  gdas.20260106/00/analysis/ocean/diags/rads_adt_sw.nc
+HTAR: -rw-rw-r--  user/da 115473 2026-11-25 02:58  gdas.20260106/00/conf/var.yaml
+HTAR: -rw-------  user/da 256 2026-11-25 02:58  /tmp/HTAR_CF_CHK_671128_1795578932
+HTAR: HTAR SUCCESSFUL
+"""
+
+
+def test_only_used_members_are_extracted(monkeypatch, caplog):
+    calls = []
+
+    def command(cmd, check, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=HTAR_LISTING, stderr='')
+
+    monkeypatch.setattr(get_hpss_arch.subprocess, 'run', command)
+    tarpath = '/archive/2026010600/gdasocean_analysis.tar'
+    get_hpss_arch.extract_tarfile(
+        tarpath, get_hpss_arch.CYCLE_TARFILES['gdasocean_analysis.tar'], 'test')
+
+    assert calls[0] == ['htar', '-tf', tarpath]
+    assert calls[1][:3] == ['htar', '-xf', tarpath]
+    assert calls[1][3:] == [
+        'gdas.20260106/00/analysis/ocean/gdas.t00z.mom6_increment.i006.nc',
+        'gdas.20260106/00/analysis/ocean/gdas.t00z.jedi_analysis.a006.nc',
+        'gdas.20260106/00/analysis/ocean/gdas.t00z.jedi_increment.i006.nc',
+        'gdas.20260106/00/analysis/ice/gdas.t00z.jedi_analysis.a006.nc',
+        'gdas.20260106/00/analysis/ocean/bmatrix/gdas.t00z.bkgerr_parametric_stddev.nc',
+        'gdas.20260106/00/analysis/ocean/diags/insitu_salt_profile_argo.nc',
+        'gdas.20260106/00/analysis/ocean/diags/rads_adt_sw.nc',
+    ]
+    # files missing from this excerpt are reported, not fatal
+    assert 'analysis/ice/*jedi_increment*.nc' in caplog.text
+
+
+def test_tarball_with_no_used_members_is_not_extracted(monkeypatch):
+    calls = []
+
+    def command(cmd, check, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=HTAR_LISTING, stderr='')
+
+    monkeypatch.setattr(get_hpss_arch.subprocess, 'run', command)
+    get_hpss_arch.extract_tarfile('/archive/x.tar', ['*/model/atmos/history/*sfc.f006.nc'])
+    assert calls == [['htar', '-tf', '/archive/x.tar']]
 
 
 @pytest.mark.parametrize('root', ['archive', '~/archive', '$ARCHIVE_ROOT'])
