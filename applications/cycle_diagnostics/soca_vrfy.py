@@ -91,6 +91,35 @@ def plotConfig(grid_file=[],
     return config
 
 
+def add_map_contours(ax, lon, lat, data, levels, label='map'):
+    """Draw thin black contour lines over a map, if cartopy can.
+
+    cartopy 0.24 with shapely 2 can fail while projecting a contour onto a map
+    (TypeError: 'MultiPolygon' object is not subscriptable; seen on a polar sea
+    ice increment). Retry with transform_first=True, which projects the grid
+    points rather than the contour paths. If that fails as well, leave the lines
+    off: they only outline the colours, and losing them should not fail the
+    cycle. Returns True if the lines were drawn.
+    """
+    kwargs = dict(levels=levels, colors='black', linewidths=0.1,
+                  transform=ccrs.PlateCarree(), zorder=2)
+    lon, lat, data = np.asarray(lon), np.asarray(lat), np.asarray(data)
+    error = None
+    for extra in ({}, {'transform_first': True}):
+        before = set(ax.get_children())
+        try:
+            ax.contour(lon, lat, data, **kwargs, **extra)
+            return True
+        except Exception as e:
+            # a failed call can leave half-built contour lines on the axes,
+            # which would fail again when the figure is saved
+            for artist in set(ax.get_children()) - before:
+                artist.remove()
+            error = e
+    print(f"Warning: contour lines left off {label}: {error!r}")
+    return False
+
+
 def plotHorizontalSlice(config):
     """
     Contourf of a horizontal slice of an ocean field
@@ -141,14 +170,8 @@ def plotHorizontalSlice(config):
 
     # Add contour lines with specified linewidths
     contour_levels = np.linspace(bounds[0], bounds[1], 5)
-    ax.contour(np.squeeze(grid.lon),
-               np.squeeze(grid.lat),
-               slice_data,
-               levels=contour_levels,
-               colors='black',
-               linewidths=0.1,
-               transform=ccrs.PlateCarree(),
-               zorder=2)
+    add_map_contours(ax, np.squeeze(grid.lon), np.squeeze(grid.lat), slice_data,
+                     contour_levels, label=figname)
 
     try:
         ax.coastlines()  # TODO: make this work on hpc
