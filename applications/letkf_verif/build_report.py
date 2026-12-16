@@ -2704,6 +2704,13 @@ TAIL = r"""
 """
 
 
+def complete_marker(out):
+    """<report stem>.complete beside the report: written last by main(), once
+    every page and the tarball are, and removed when a build starts."""
+    return os.path.join(os.path.dirname(os.path.abspath(out)),
+                        os.path.splitext(os.path.basename(out))[0] + '.complete')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('config', nargs='?', default=None,
@@ -2737,6 +2744,9 @@ def main(argv=None):
     # exist yet.
     page_dir = os.path.dirname(os.path.abspath(out))
     os.makedirs(page_dir, exist_ok=True)
+    marker = complete_marker(out)
+    if os.path.exists(marker):        # until this run has written it again
+        os.remove(marker)
     global EMBED, FIG_REL
     EMBED = a.embed
     # Pages link figures relative to their own directory; the tarball keeps
@@ -2787,6 +2797,15 @@ def main(argv=None):
                      tar_path, t['written'], t['members'],
                      t['written_bytes'] / 1e6, t['tar_bytes'] / 1e6,
                      t['dead_bytes'] / 1e6))
+
+    # Last: every page, and the tarball unless --tar none, is written.
+    # run_verif.sh carries on past a failed report, so run_daily.sh publishes
+    # only on a fresh marker. Missing figures (below) are advisory and do not
+    # hold it back.
+    with open(marker, 'w') as fh:
+        fh.write('pages: %s\ntarball: %s\n'
+                 % (' '.join(os.path.basename(p) for p, _ in pages),
+                    'none' if a.tar == 'none' else os.path.basename(tar_path)))
 
     if over:
         # Only reachable with --embed: a linked page is a few hundred KB.

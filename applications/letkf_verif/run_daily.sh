@@ -16,9 +16,10 @@
 #    directory with CFG pointing at the config; the caches make this cost the
 #    new cycles only. SBATCH_OPTS adds per-comparison Slurm sizing
 #    (e.g. SBATCH_OPTS="--time=02:00:00").
-# 3. Success means the job exited 0 and refreshed the tarball, or, with
-#    BUILD_OPTS="--tar none", the report page. On success stamp
-#    daily/LAST_SUCCESS and run $RSYNC_HOOK if set (a
+# 3. Success means the job exited 0 and build_report.py wrote a fresh
+#    page/letkf_verification.complete, which it does only once every report
+#    page (and the tarball, unless BUILD_OPTS has --tar none) is written. On
+#    success stamp daily/LAST_SUCCESS and run $RSYNC_HOOK if set (a
 #    command that ships <config dir>/page/ to the server -- to be filled in);
 #    on failure stamp daily/LAST_FAILURE with the job id and the log tail, and
 #    exit non-zero so cron mails it when MAILTO is set.
@@ -101,35 +102,21 @@ state=$(sacct -j "$jobid" -X -n -o State,Elapsed 2>/dev/null | head -1 | tr -s '
 log "job $jobid finished: exit $rc, sacct: ${state:-n/a}"
 
 # -- 3. post-steps ------------------------------------------------------------
-page=$OUT/page/letkf_verification.html
 tar=$OUT/page/letkf_verification.tar
-# The tarball is the last thing the job writes, so a fresh one means the job
-# got to the end. With --tar none in BUILD_OPTS it writes no tarball, and the
-# report page, written just before it, has to show that instead.
-tar_mode=update
-# shellcheck disable=SC2206  # BUILD_OPTS is a word list, as at launch
-build_opts=($BUILD_OPTS)
-for ((i = 0; i < ${#build_opts[@]}; i++)); do
-    case ${build_opts[i]} in
-        --tar) tar_mode=${build_opts[i + 1]:-} ;;
-        --tar=*) tar_mode=${build_opts[i]#--tar=} ;;
-    esac
-done
-if [ "$tar_mode" = none ]; then
-    product=$page what=page
-else
-    product=$tar what=tarball
-fi
-fresh=0
-if [ -f "$product" ] && [ "$(stat -c %Y "$product")" -ge "$submitted" ]; then
-    fresh=1
-fi
-if [ $rc -eq 0 ] && [ $fresh -eq 1 ]; then
+# build_report.py writes this marker last, once every report page and the
+# tarball (unless --tar none) are written, and removes it when it starts.
+# run_verif.sh carries on past a failed report and can still exit 0, so the
+# job's exit code alone does not show that the report is complete.
+marker=$OUT/page/letkf_verification.complete
+fresh() { [ -f "$1" ] && [ "$(stat -c %Y "$1")" -ge "$submitted" ]; }
+complete=0
+fresh "$marker" && complete=1
+if [ $rc -eq 0 ] && [ $complete -eq 1 ]; then
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) stop=$newest job=$jobid" > "$DAILY/LAST_SUCCESS"
-    if [ "$what" = tarball ]; then
+    if fresh "$tar"; then
         log "page and tarball refreshed ($(du -h "$tar" | cut -f1))"
     else
-        log "page refreshed (no tarball: --tar none)"
+        log "page refreshed (no tarball written)"
     fi
     if [ -n "$RSYNC_HOOK" ]; then
         log "running RSYNC_HOOK: $RSYNC_HOOK"
@@ -143,9 +130,9 @@ if [ $rc -eq 0 ] && [ $fresh -eq 1 ]; then
     exit 0
 fi
 {
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) stop=$newest job=$jobid exit=$rc ${what}_refreshed=$fresh"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) stop=$newest job=$jobid exit=$rc report_complete=$complete"
     echo "--- tail of $DAILY/slurm-$jobid.log ---"
     tail -40 "$DAILY/slurm-$jobid.log" 2>/dev/null
 } > "$DAILY/LAST_FAILURE"
-log "!! run failed (exit $rc, $what refreshed: $fresh) -- see $DAILY/LAST_FAILURE"
+log "!! run failed (exit $rc, report complete: $complete) -- see $DAILY/LAST_FAILURE"
 exit 1
