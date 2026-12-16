@@ -107,7 +107,8 @@ tar=$OUT/page/letkf_verification.tar
 # got to the end. With --tar none in BUILD_OPTS it writes no tarball, and the
 # report page, written just before it, has to show that instead.
 tar_mode=update
-read -ra build_opts <<< "$BUILD_OPTS"
+# shellcheck disable=SC2206  # BUILD_OPTS is a word list, as at launch
+build_opts=($BUILD_OPTS)
 for ((i = 0; i < ${#build_opts[@]}; i++)); do
     case ${build_opts[i]} in
         --tar) tar_mode=${build_opts[i + 1]:-} ;;
