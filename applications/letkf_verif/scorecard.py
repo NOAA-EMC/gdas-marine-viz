@@ -256,7 +256,10 @@ def build(cfg, cycles):
                      'this section is taken at the latest cycle it was '
                      'scored at, for every column. Its analysis is that '
                      'nowcast (n000) and its background the previous day\'s '
-                     'run 24 h on, valid at the same time (n024). RTOFS '
+                     'run 24 h on, valid at the same time (n024): a 24-h '
+                     'model state where an experiment\'s background is 6 h, '
+                     'so compare RTOFS\'s background row with its own '
+                     'analysis, not with the experiments\'. RTOFS '
                      'assimilates altimetry, satellite SST and sea-ice '
                      'concentration, so its ADT, SST and ice scores are not '
                      'independent of those products.' % LV.RTOFS_LABEL)

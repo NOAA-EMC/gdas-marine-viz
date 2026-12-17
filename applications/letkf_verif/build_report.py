@@ -298,7 +298,11 @@ def rtofs_note(cycles):
   experiments' is. Its <b>analysis</b> is the 00Z nowcast (n000) and its
   <b>background</b> the previous day's run carried 24&nbsp;h to the same
   time (n024), so it has both map rows and both lines, solid and dashed, as
-  an experiment does. RTOFS-DA assimilates
+  an experiment does. That background is a <b>24-h</b> model state, while an
+  experiment's is 6&nbsp;h from its previous cycle, so RTOFS's background
+  scores carry four times the lead time and are expected to be worse for
+  that reason alone; compare RTOFS's background with its own analysis, not
+  with the experiments' backgrounds. RTOFS-DA assimilates
   altimetry, satellite SST and sea-ice concentration itself, so its ADT, SST
   and ice scores are not independent of those products. It is scored
   <b>once a day, at 00Z</b>: each archived day is one 24-h nowcast run
@@ -2167,7 +2171,8 @@ so the SST score is a consistency check rather than independent validation.
 cycle, at 00Z cycles only (the analysis that starts each daily nowcast run;
 the later hours are the model's drift from it), scored against the same products as one more system beside the
 experiments. Its background is the previous day's run 24&nbsp;h on (n024),
-valid at the same 00Z. It is on HYCOM's 1/12&deg; tripolar grid: each of its points is
+valid at the same 00Z: a 24-h model state against an experiment's 6-h one, so
+its background scores are not comparable with the experiments'. It is on HYCOM's 1/12&deg; tripolar grid: each of its points is
 assigned to the model cell with the nearest centre and averaged there, its
 file's own valid time is checked against the cycle, and its SSH, SSS, SST
 and ice concentration are then scored by the same code as an experiment's
