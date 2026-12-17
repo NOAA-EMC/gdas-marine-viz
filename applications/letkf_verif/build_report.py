@@ -292,11 +292,17 @@ def rtofs_note(cycles):
         return ''
     return """<p class="lede">The <b>RTOFS nowcast</b> is scored against
   the same products as the experiments, as the operational benchmark: the
-  grey line in the time series and the last column of the maps. It is
+  grey lines in the time series and the last column of the maps. It is
   HYCOM's own state at 1/12&deg;, valid at the cycle, averaged into the model
   cells, with its surface height compared with the mean removed as the
-  experiments' is. A nowcast has <b>no background</b>, so the one field
-  stands in both map rows and is one line, not two. RTOFS-DA assimilates
+  experiments' is. Its <b>analysis</b> is the 00Z nowcast (n000) and its
+  <b>background</b> the previous day's run carried 24&nbsp;h to the same
+  time (n024), so it has both map rows and both lines, solid and dashed, as
+  an experiment does. That background is a <b>24-h</b> model state, while an
+  experiment's is 6&nbsp;h from its previous cycle, so RTOFS's background
+  scores carry four times the lead time and are expected to be worse for
+  that reason alone; compare RTOFS's background with its own analysis, not
+  with the experiments' backgrounds. RTOFS-DA assimilates
   altimetry, satellite SST and sea-ice concentration itself, so its ADT, SST
   and ice scores are not independent of those products. It is scored
   <b>once a day, at 00Z</b>: each archived day is one 24-h nowcast run
@@ -2164,12 +2170,13 @@ so the SST score is a consistency check rather than independent validation.
 <b>RTOFS</b>, where configured, is the operational nowcast valid at the
 cycle, at 00Z cycles only (the analysis that starts each daily nowcast run;
 the later hours are the model's drift from it), scored against the same products as one more system beside the
-experiments. It is on HYCOM's 1/12&deg; tripolar grid: each of its points is
+experiments. Its background is the previous day's run 24&nbsp;h on (n024),
+valid at the same 00Z: a 24-h model state against an experiment's 6-h one, so
+its background scores are not comparable with the experiments'. It is on HYCOM's 1/12&deg; tripolar grid: each of its points is
 assigned to the model cell with the nearest centre and averaged there, its
 file's own valid time is checked against the cycle, and its SSH, SSS, SST
 and ice concentration are then scored by the same code as an experiment's
-analysis, on its own valid cells. A nowcast has no background, so it is one
-line in the time series and the same column in both map rows. RTOFS-DA
+background and analysis, on its own valid cells. RTOFS-DA
 assimilates altimetry, satellite SST and ice concentration, so its ADT, SST
 and ice scores are not independent of those products.
 <b>WOA23</b> comparisons interpolate the climatology to the model levels

@@ -73,8 +73,9 @@ verification:
     # drawn beside the experiments: its SSH, SSS, SST and ice concentration.
     # Not a product itself. The directory is the one
     # display_diags/get_hpss_rtofs.py downloads into. Scored at 00Z cycles
-    # only (the analysis that starts each daily nowcast run) whose file is
-    # there; RTOFS assimilates altimetry, SST and ice itself, so those
+    # only (the analysis that starts each daily nowcast run, n000) whose file
+    # is there, with the previous day's run 24 h on (n024) as its
+    # background; RTOFS assimilates altimetry, SST and ice itself, so those
     # scores are not independent of the products.
     # rtofs: /scratch3/NCEPDEV/da/Andrew.Eichmann/stmp/hpss/rtofs
 

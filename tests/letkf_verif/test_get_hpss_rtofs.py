@@ -62,11 +62,11 @@ def test_downloads_only_new_days(tmp_path):
     calls = (tmp_path / 'htar.calls').read_text().splitlines()
     assert len(calls) == 2
     assert 'rtofs.20260102.nc.tar' in calls[0]
-    assert './rtofs_glo_2ds_n018_prog.nc' in calls[0]
+    assert './rtofs_glo_2ds_n024_prog.nc' in calls[0]
     for day in ('20260102', '20260103'):
         names = sorted(p.name for p in (dest / day).iterdir())
         assert names == sorted(get_hpss_rtofs.members())
-        assert len(names) == 12
+        assert len(names) == 6
     assert not list(dest.glob('.partial.*'))
     assert not (dest / '20251231').exists()
 
@@ -79,7 +79,7 @@ def test_downloads_only_new_days(tmp_path):
 def test_missing_member_leaves_day_for_retry(tmp_path):
     dest = tmp_path / 'rtofs'
     args = fakes(tmp_path, ['20260101', '20260102'],
-                 missing_member='rtofs_glo_2ds_n012_ice.nc')
+                 missing_member='rtofs_glo_2ds_n024_ice.nc')
     rc = get_hpss_rtofs.main(args + ['--dest', str(dest), '--end', '20261231'])
     assert rc == 1
     assert not (dest / '20260101').exists()

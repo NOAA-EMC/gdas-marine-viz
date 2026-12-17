@@ -124,7 +124,7 @@ Everything lands under `--outdir`.
 | `cycles:` | An explicit list, or `{start, stop, step}` with an inclusive stop |
 | `grid:` | soca gridspec, or a ~7 MB slim copy made by `make_gridfile.py` |
 | `regions:` | Named lat/lon boxes for the regional profiles; `global` is always included |
-| `verification:` | One directory per gridded product — they come from unrelated archives, so each names its own. `adt`, `sss`, `sst` and `icec` (OSTIA sea-ice fraction against `aice_h`); an experiment with no ocean history is scored for SST/SSS from the `sst_h`/`sss_h` in its sea-ice history. `rtofs:` (the directory `display_diags/get_hpss_rtofs.py` downloads into) scores the operational RTOFS nowcast against the same products, drawn beside the experiments as a grey line and a last map column: its SSH, SSS, SST and ice concentration, binned from HYCOM's 1/12&deg; grid into the model cells (needs scipy), at 00Z cycles only (the analysis that starts each daily nowcast run; 06/12/18Z are the model's drift from it and score worse through the day) whose nowcast file is on disk, SSH with the mean removed as the model's is. It has no background, so it fills both the background and analysis rows. RTOFS assimilates altimetry, SST and ice itself, so those three scores are not independent of the products |
+| `verification:` | One directory per gridded product — they come from unrelated archives, so each names its own. `adt`, `sss`, `sst` and `icec` (OSTIA sea-ice fraction against `aice_h`); an experiment with no ocean history is scored for SST/SSS from the `sst_h`/`sss_h` in its sea-ice history. `rtofs:` (the directory `display_diags/get_hpss_rtofs.py` downloads into) scores the operational RTOFS nowcast against the same products, drawn beside the experiments as a grey line and a last map column: its SSH, SSS, SST and ice concentration, binned from HYCOM's 1/12&deg; grid into the model cells (needs scipy), at 00Z cycles only (the analysis that starts each daily nowcast run; 06/12/18Z are the model's drift from it and score worse through the day) whose nowcast file is on disk, SSH with the mean removed as the model's is. Its analysis is that 00Z nowcast (`n000`) and its background the previous day's run 24 h on, valid at the same time (`n024`), so it fills the background and analysis rows and lines as an experiment does. That background is 24 h old where an experiment's is 6 h, so compare it with RTOFS's own analysis rather than with the experiments' backgrounds. RTOFS assimilates altimetry, SST and ice itself, so those three scores are not independent of the products |
 | `obs_bins:` | `deg` (bin spacing), `insitu_deg` (the in situ types' spacing, never finer than `deg`; default 3), `limits` (colour-scale bounds per obs type or prefix), `layers` (depth layers the profile types' maps are also binned in; default 0–10 m, 0–300 m, 300 m–bottom) for the binned departures (section 09) |
 | `frontal_analysis:` | Optional ADT-gradient diagnostic for the `--hours` cycles; configures current boxes and shared absolute speed thresholds. Each var experiment also needs `analysis_pattern:` for its written ocean analysis state; an LETKF without one falls back to its ensemble-mean prior + increment. |
 | `ts_diagram:` | `depth_ranges` (m, `[[top, bottom], ...]`; default 0&ndash;6000, 0&ndash;500 and 500&ndash;2000 m) the T&ndash;S diagrams are drawn for (section 13); regions are `global` plus the basins and `regions:` boxes. A view setting, so it needs no recompute |
@@ -260,21 +260,36 @@ the existing `PRECOMPUTE_OPTS=--force` when those caches need rebuilding.
 
 After `archive_and_verify.py` finishes, and even if it fails,
 `run_archive_verif.sh` runs `../display_diags/get_hpss_rtofs.py`. That script
-pulls the operational RTOFS 2D nowcast files
-(`rtofs_glo_2ds_{n000,n006,n012,n018}_{diag,ice,prog}.nc`) from the daily
+pulls two hours of the operational RTOFS 2D nowcast,
+`rtofs_glo_2ds_{n000,n024}_{diag,ice,prog}.nc`, from the daily
 `com_rtofs_v*_rtofs.YYYYMMDD.nc.tar` archives under
 `/NCEPPROD/1year/hpssprod/runhistory/rhYYYY/YYYYMM/YYYYMMDD/`. The member
 names have no date, so each day goes into its own
 `/scratch3/NCEPDEV/da/Andrew.Eichmann/stmp/hpss/rtofs/YYYYMMDD/`. Each run
 lists HPSS for every year from `--start` (default `20260101`) and downloads
 every day without a local directory, so gaps are filled too. A day is extracted
-into `.partial.YYYYMMDD`, checked for all twelve files (`htar` exits 0 even when
+into `.partial.YYYYMMDD`, checked for all six files (`htar` exits 0 even when
 a member is missing), and only then renamed into place. A failed day is
 reported, the script moves on to the next day, and the failed day is retried on
 the next run. Three failures in a row end the run. The script has its own lock
 in the destination directory. Pass options such as `--max-days N`, `--end
 YYYYMMDD` or `--dest DIR` through `RTOFS_OPTS`; `--dry-run` lists the pending
 days.
+
+In an archive written on day D, `n000` is the nowcast at 00Z of D-1, which the
+verification scores as RTOFS's analysis for that cycle. `n024` is the same run
+24 h on, at 00Z of D, which it scores as the background for the D 00Z cycle.
+The 06/12/18Z hours are not pulled, since RTOFS is scored at 00Z only.
+
+Day directories downloaded before `n024` was pulled are not revisited by
+`get_hpss_rtofs.py`. Fill them once with
+`../display_diags/backfill_rtofs_n024.py`. It finds every day directory
+without the `n024` files, extracts only those from that day's archive, and
+moves them in. It takes the same lock as the download, accepts `--start`,
+`--end`, `--max-days` and `--dry-run`, and is safe to stop and rerun. With
+`--prune-intraday` it also deletes the `n006`/`n012`/`n018` files that are no
+longer read. The run history keeps a year, so days older than that can no
+longer be filled. Run it soon.
 
 ## Relationship to `statestats_ostia`
 

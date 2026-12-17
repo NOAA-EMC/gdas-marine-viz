@@ -5,7 +5,11 @@ Every day of production RTOFS output is archived on HPSS as
 
     <hpss root>/rhYYYY/YYYYMM/YYYYMMDD/com_rtofs_vX.Y_rtofs.YYYYMMDD.nc.tar
 
-and the daily nowcast files are pulled out of that tar with htar. The member
+and two of each day's 2D files are pulled out of that tar with htar: n000,
+the nowcast at 00Z of the day before the archive's, which the verification
+scores as RTOFS's analysis, and n024, the same run 24 h on, which it scores
+as the background for the next 00Z (see letkf_verif/lv_verif.py). Days
+downloaded before n024 was are given it by backfill_rtofs_n024.py. The member
 names carry no date, so each day is extracted into its own directory,
 <dest>/YYYYMMDD/. A day counts as downloaded once that directory exists: the
 files are first extracted into <dest>/.partial.YYYYMMDD, checked, and only
@@ -34,7 +38,9 @@ logger = logging.getLogger("get_hpss_rtofs")
 DEFAULT_DEST = Path("/scratch3/NCEPDEV/da/Andrew.Eichmann/stmp/hpss/rtofs")
 DEFAULT_HPSS_ROOT = "/NCEPPROD/1year/hpssprod/runhistory"
 DEFAULT_START = "20260101"
-NOWCASTS = ("n000", "n006", "n012", "n018")
+# n000 is the analysis and n024 the background; the 06/12/18Z hours between
+# are not scored (RTOFS is verified at 00Z only), so they are not pulled
+NOWCASTS = ("n000", "n024")
 KINDS = ("diag", "ice", "prog")
 DAY_FMT = "%Y%m%d"
 # give up on a run after this many days fail in a row (HPSS is probably down)
@@ -68,9 +74,9 @@ def parse_day(value):
         raise argparse.ArgumentTypeError("invalid day %r: %s" % (value, exc))
 
 
-def members():
+def members(nowcasts=NOWCASTS):
     """Names of the files pulled from each daily tar, as stored in it."""
-    return ["rtofs_glo_2ds_%s_%s.nc" % (n, k) for n in NOWCASTS for k in KINDS]
+    return ["rtofs_glo_2ds_%s_%s.nc" % (n, k) for n in nowcasts for k in KINDS]
 
 
 def parse_listing(lines):
@@ -137,20 +143,25 @@ def download_day(when, tarpath, dest, htar="htar"):
         shutil.rmtree(staging)
     staging.mkdir()
     try:
-        names = members()
-        cmd = [htar, "-xf", tarpath] + ["./" + name for name in names]
-        logger.debug("Running: %s", " ".join(cmd))
-        subprocess.run(cmd, cwd=staging, check=True)
-        # htar exits 0 even when a requested member is not in the tar
-        missing = [n for n in names
-                   if not (staging / n).is_file() or (staging / n).stat().st_size == 0]
-        if missing:
-            raise RuntimeError("%s: missing or empty after extraction: %s"
-                               % (tarpath, ", ".join(missing)))
+        extract(tarpath, members(), staging, htar=htar)
         staging.rename(final)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
+
+
+def extract(tarpath, names, where, htar="htar"):
+    """htar the named members of tarpath into the directory `where`; raise
+    unless every one of them arrived non-empty."""
+    cmd = [htar, "-xf", tarpath] + ["./" + name for name in names]
+    logger.debug("Running: %s", " ".join(cmd))
+    subprocess.run(cmd, cwd=where, check=True)
+    # htar exits 0 even when a requested member is not in the tar
+    missing = [n for n in names
+               if not (where / n).is_file() or (where / n).stat().st_size == 0]
+    if missing:
+        raise RuntimeError("%s: missing or empty after extraction: %s"
+                           % (tarpath, ", ".join(missing)))
 
 
 def main(argv=None):
