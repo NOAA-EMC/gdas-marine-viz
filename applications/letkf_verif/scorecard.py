@@ -213,10 +213,19 @@ def build(cfg, cycles):
     import lv_verif as LV
     # RTOFS is scored only at 00Z, so with it present the section is taken
     # at the latest cycle that has it, experiments included, to compare like
-    # with like; otherwise at the latest cycle, as the rest of the scorecard
-    vcyc = next((c for c in sorted(cycles, reverse=True)
-                 if P.get(cycles[c], 'state', LV.RTOFS, 'ocean', 'verif',
-                          default=None)), sorted(cycles)[-1])
+    # with like -- preferring one with both its states, as its background
+    # (n024) reaches disk a day before its analysis (n000); otherwise at the
+    # latest cycle, as the rest of the scorecard
+
+    def rtofs_states(c):
+        verif = P.get(cycles[c], 'state', LV.RTOFS, 'ocean', 'verif',
+                      default=None) or {}
+        return {st for v in verif.values() if isinstance(v, dict)
+                for st in LV.RTOFS_STATES if st in v}
+    newest = sorted(cycles, reverse=True)
+    vcyc = next((c for c in newest
+                 if rtofs_states(c) == set(LV.RTOFS_STATES)),
+                next((c for c in newest if rtofs_states(c)), newest[0]))
     vlast = cycles[vcyc]
     prods = [p for p in LV.PRODUCTS
              if any(P.get(vlast, 'state', n, 'ocean', 'verif', p, default=None)
@@ -241,13 +250,14 @@ def build(cfg, cycles):
                           default=None)
         if has_rtofs:
             L.append('')
-            L.append('The %s column scores the operational RTOFS nowcast '
-                     'against the same products, on its own valid points. It '
-                     'is scored only at 00Z, the start of each daily nowcast '
-                     'run, so this section is taken at the latest cycle it '
-                     'was scored at, for every column. It '
-                     'has no background, so the one nowcast fills both rows. '
-                     'RTOFS assimilates altimetry, satellite SST and sea-ice '
+            L.append('The %s column scores operational RTOFS against the '
+                     'same products, on its own valid points. It is scored '
+                     'only at 00Z, the start of each daily nowcast run, so '
+                     'this section is taken at the latest cycle it was '
+                     'scored at, for every column. Its analysis is that '
+                     'nowcast (n000) and its background the previous day\'s '
+                     'run 24 h on, valid at the same time (n024). RTOFS '
+                     'assimilates altimetry, satellite SST and sea-ice '
                      'concentration, so its ADT, SST and ice scores are not '
                      'independent of those products.' % LV.RTOFS_LABEL)
         L.append('')
@@ -259,8 +269,7 @@ def build(cfg, cycles):
             for state in LV.STATES:
                 def rms(n):
                     return P.get(vlast, 'state', n, 'ocean', 'verif', p,
-                                 LV.RTOFS_STATE if n == LV.RTOFS else state,
-                                 'global', 'rms')
+                                 state, 'global', 'rms')
                 r = rms(ref)
                 cells = [_fmt(r, 4)]
                 for n in others + ([LV.RTOFS] if has_rtofs else []):

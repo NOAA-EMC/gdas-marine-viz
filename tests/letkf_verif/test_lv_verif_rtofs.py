@@ -173,6 +173,7 @@ def test_rtofs_is_scored_against_the_product_like_an_analysis(
                                          {'global': np.ones((2, 2), bool)})
     assert tried == {'sst': {
         'rtofs_file': 'rtofs_glo_2ds_n000_prog.nc',
+        'rtofs_bkg_file': None,                         # n024 not on disk
         'product': None}}
     s = scores['sst']
     assert set(s) == {'ana', 'file', 'rtofs_file'}      # no background
@@ -192,6 +193,82 @@ def test_rtofs_is_tried_again_when_its_file_is_missing(tmp_path):
     scores, maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
                                          {})
     assert scores == {} and maps == {} and tried == {'sst': None}
+
+
+def test_rtofs_background_is_n024_in_the_cycles_own_directory(tmp_path):
+    """n024 of the archive written on day D is the run that started at
+    D-1 00Z, 24 h on: valid at D 00Z, beside n000 of the archive of D+1."""
+    cfg = rtofs_cfg(tmp_path)
+    for day, name in (('20260101', 'n024'), ('20260102', 'n000')):
+        (tmp_path / day).mkdir()
+        (tmp_path / day / ('rtofs_glo_2ds_%s_prog.nc' % name)).write_bytes(b'')
+    assert V.rtofs_state_paths(cfg, 'sst', '2026010100') == {
+        'bkg': str(tmp_path / '20260101' / 'rtofs_glo_2ds_n024_prog.nc'),
+        'ana': str(tmp_path / '20260102' / 'rtofs_glo_2ds_n000_prog.nc')}
+    assert V.rtofs_bkg_path(cfg, 'adt', '2026010100') is None
+
+
+def add_n024(root, day='20260101', cycle='2026010100', sst=None, mt=None):
+    lat = np.array([[0, 0, 0, 0], [1, 1, 1, 1]], 'f4')
+    lon = np.array([[10, 10, 11, 11], [10, 10, 11, 11]], 'f4')
+    d = root / day
+    d.mkdir(exist_ok=True)
+    sst = (np.array([[12, 12, 23, 23], [0, 0, 5, 5]], 'f8')
+           if sst is None else sst)
+    write_rtofs(d / 'rtofs_glo_2ds_n024_prog.nc', cycle, 'sst', sst, lat, lon,
+                mt=mt)
+
+
+def test_rtofs_background_is_scored_beside_its_analysis(rtofs_day, monkeypatch):
+    add_n024(rtofs_day)
+    cfg = {'verification': {'products': {'rtofs': str(rtofs_day),
+                                         'sst': '/ostia'}}}
+    ostia = np.array([[10.0, 21.0], [np.nan, 5.0]])
+    monkeypatch.setattr(V, '_reference', lambda *a: (
+        '/ostia/20260101-OSTIA.nc', ostia, None, np.isfinite(ostia)))
+    scores, maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
+                                         {'global': np.ones((2, 2), bool)})
+    s = scores['sst']
+    assert set(s) == {'bkg', 'ana', 'file', 'rtofs_file', 'rtofs_bkg_file'}
+    assert s['rtofs_bkg_file'] == 'rtofs_glo_2ds_n024_prog.nc'
+    assert tried['sst']['rtofs_bkg_file'] == 'rtofs_glo_2ds_n024_prog.nc'
+    # background 12, 23, 5 against 10, 21, 5; analysis as before
+    assert s['bkg']['global']['bias'] == pytest.approx(4.0 / 3)
+    assert s['ana']['global']['rms'] == pytest.approx(1.0)
+    np.testing.assert_allclose(maps['ocean/verif/sst_bkg_diff_k0'],
+                               [[2.0, 2.0], [np.nan, 0.0]])
+    assert 'ocean/verif/sst_ana_diff_k0' in maps
+
+
+def test_rtofs_background_alone_is_scored_before_the_analysis_arrives(
+        rtofs_day, monkeypatch):
+    """n024 reaches disk a day before the n000 valid at the same time."""
+    (rtofs_day / '20260102' / 'rtofs_glo_2ds_n000_prog.nc').unlink()
+    add_n024(rtofs_day)
+    cfg = {'verification': {'products': {'rtofs': str(rtofs_day),
+                                         'sst': '/ostia'}}}
+    ostia = np.array([[10.0, 21.0], [np.nan, 5.0]])
+    monkeypatch.setattr(V, '_reference', lambda *a: (
+        '/ostia/x.nc', ostia, None, np.isfinite(ostia)))
+    scores, _maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
+                                          {'global': np.ones((2, 2), bool)})
+    assert set(scores['sst']) == {'bkg', 'file', 'rtofs_bkg_file'}
+    assert tried['sst']['rtofs_file'] is None       # looked for again
+
+
+def test_a_misdated_rtofs_background_is_refused_not_retried(
+        rtofs_day, monkeypatch):
+    add_n024(rtofs_day, cycle='2025123100')         # a day off
+    cfg = {'verification': {'products': {'rtofs': str(rtofs_day),
+                                         'sst': '/ostia'}}}
+    ostia = np.array([[10.0, 21.0], [np.nan, 5.0]])
+    monkeypatch.setattr(V, '_reference', lambda *a: (
+        '/ostia/x.nc', ostia, None, np.isfinite(ostia)))
+    scores, _maps, tried = V.verify_rtofs(scoring_grid(), '2026010100', cfg,
+                                          {'global': np.ones((2, 2), bool)})
+    assert set(scores['sst']) == {'ana', 'file', 'rtofs_file'}
+    assert tried['sst']['rtofs_bkg_file'].startswith('refused:')
+    assert CC._is_final(tried['sst']['rtofs_bkg_file'])
 
 
 def test_rtofs_is_scored_only_at_00z(rtofs_day, monkeypatch):
@@ -317,6 +394,37 @@ def test_rtofs_is_stale_until_scored_where_both_files_exist(
     # no product file to score it against: nothing to do yet
     have = set()
     assert CC.verif_stale(cfg, '2026010100') == []
+
+
+def test_rtofs_is_stale_once_its_background_or_analysis_turns_up(
+        tmp_path, monkeypatch):
+    cfg = cached_cfg(tmp_path, {'sst': '/o', 'rtofs': '/r'})
+    cycle = '2026010100'
+    write_cache(cfg, cycle, {})
+    monkeypatch.setattr(V, 'product_path', lambda c, p, cy: '/o/%s.nc' % cy)
+    on_disk = {'bkg': '/r/20260101/n024_prog.nc', 'ana': None}
+    monkeypatch.setattr(V, 'rtofs_state_paths', lambda c, p, cy: dict(on_disk))
+    product = V.reference_signature(cfg, 'sst', cycle)
+    # the background scored alone, the day before the analysis reached disk
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': {
+        'rtofs_file': None, 'rtofs_bkg_file': 'n024_prog.nc',
+        'product': product}}})
+    assert CC.verif_stale(cfg, cycle) == []
+    on_disk['ana'] = '/r/20260102/n000_prog.nc'
+    assert CC.verif_stale(cfg, cycle) == [V.RTOFS]
+    # scored before backgrounds were: once n024 is on disk, rescored once
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': {
+        'rtofs_file': 'n000_prog.nc', 'product': product}}})
+    assert CC.verif_stale(cfg, cycle) == [V.RTOFS]
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': {
+        'rtofs_file': 'n000_prog.nc', 'rtofs_bkg_file': 'n024_prog.nc',
+        'product': product}}})
+    assert CC.verif_stale(cfg, cycle) == []
+    # a refused background is not retried
+    CC._write_verif_record(cfg, cycle, {V.RTOFS: {'sst': {
+        'rtofs_file': 'n000_prog.nc', 'rtofs_bkg_file': 'refused: off',
+        'product': product}}})
+    assert CC.verif_stale(cfg, cycle) == []
 
 
 def test_refresh_rescores_and_keeps_what_it_could_not(tmp_path, monkeypatch):

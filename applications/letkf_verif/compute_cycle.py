@@ -284,6 +284,9 @@ def _record_from_cache(cfg, cycle):
                 if isinstance(s, dict):
                     rec[name][p] = {
                         'rtofs_file': s.get('rtofs_file') or '',
+                        # None, not '': a background scored before n024
+                        # was is looked for again
+                        'rtofs_bkg_file': s.get('rtofs_bkg_file'),
                         'product': lv_verif.reference_signature(
                             cfg, p, cycle, lv_verif.PRODUCTS[p]),
                     }
@@ -381,7 +384,7 @@ def verif_stale(cfg, cycle):
         if any(not _reference_current(cfg, cycle, p, tried.get(p),
                                       signature(p)) for p in conf):
             out.append(e.name)
-    # RTOFS needs its own file and the product's; a cycle cached before RTOFS
+    # RTOFS needs its own files and the product's; a cycle cached before RTOFS
     # was configured has no record of it and is scored once
     rprods = lv_verif.rtofs_products(cfg)
     if rprods and not lv_verif.rtofs_scored_at(cycle):
@@ -391,26 +394,36 @@ def verif_stale(cfg, cycle):
     elif rprods:
         tried = rec.get(lv_verif.RTOFS) or {}
         for p in rprods:
-            rpath = lv_verif.rtofs_path(cfg, p, cycle)
-            if rpath is None or signature(p) is None:
-                continue
-            old = tried.get(p)
-            if isinstance(old, dict):
-                # the RTOFS file and the product's inputs, as scored
-                ok = (old.get('rtofs_file') == os.path.basename(rpath)
-                      and _reference_current(cfg, cycle, p,
-                                             old.get('product'), signature(p)))
-            elif isinstance(old, str) and not _is_final(old):
-                # a record from before product signatures: the RTOFS file
-                # alone; the product is judged as a legacy record of it
-                ok = (old == os.path.basename(rpath)
-                      and not _neighbour_arrived(cfg, cycle, p))
-            else:
-                ok = old is not None
-            if not ok:
+            if not _rtofs_current(cfg, cycle, p, tried.get(p), signature(p)):
                 out.append(lv_verif.RTOFS)
                 break
     return out
+
+
+def _rtofs_current(cfg, cycle, p, old, current):
+    """Whether RTOFS's record for product ``p`` still stands: each of its
+    files on disk now (the n000 analysis, and the n024 background, which
+    reaches disk a day before it) was scored or refused, and the product's
+    inputs are the ones scored against. ``current`` is the product's
+    signature now; with none, or no RTOFS file, there is nothing to score."""
+    paths = lv_verif.rtofs_state_paths(cfg, p, cycle)
+    if current is None or not any(paths.values()):
+        return True
+    if isinstance(old, dict):
+        for state, path in paths.items():
+            got = old.get(lv_verif.RTOFS_FILE_KEYS[state])
+            if path is not None and got != os.path.basename(path) \
+                    and not _is_final(got):
+                return False
+        # the product's inputs, as scored
+        return _reference_current(cfg, cycle, p, old.get('product'), current)
+    if isinstance(old, str) and not _is_final(old):
+        # a record from before product signatures and backgrounds: the n000
+        # file alone; the product is judged as a legacy record of it
+        return (old == os.path.basename(paths['ana'] or '')
+                and paths['bkg'] is None
+                and not _neighbour_arrived(cfg, cycle, p))
+    return old is not None
 
 
 def _verif_map_key(name, key):

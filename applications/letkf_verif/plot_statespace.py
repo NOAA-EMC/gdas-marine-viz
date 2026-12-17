@@ -1401,13 +1401,16 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
     obs = found.get('%s_obs_k0' % prod)
     if obs is None:
         return None
-    # Columns are the product, each experiment and then the RTOFS nowcast,
-    # so a row reads as "reference beside what each system produced". The
-    # product is the same field in both rows, and so is RTOFS, which has no
-    # background; repeating them keeps each row self-contained.
-    rtofs = _rtofs_field(maps, realm, '%s_%s_k0' % (prod, LV.RTOFS_STATE))
+    # Columns are the product, each experiment and then RTOFS, so a row reads
+    # as "reference beside what each system produced". The product is the
+    # same field in both rows, repeated to keep each row self-contained;
+    # RTOFS has its own background (n024 of the previous day's run) and
+    # analysis (n000), and an empty panel where one is not on disk.
+    rtofs = {st: _rtofs_field(maps, realm, '%s_%s_k0' % (prod, st))
+             for st in LV.RTOFS_STATES}
+    has_rtofs = any(f is not None for f in rtofs.values())
     names = ([spec['label']] + list(exps)
-             + ([LV.RTOFS_LABEL] if rtofs is not None else []))
+             + ([LV.RTOFS_LABEL] if has_rtofs else []))
     rows = []
     for st, lbl in (('bkg', 'background'), ('ana', 'analysis')):
         key = '%s_%s_k0' % (prod, st)
@@ -1417,7 +1420,7 @@ def fig_verif_maps(data, cfg, grid, maps, prod):
         # every experiment cached the same product field.
         ref = next((f for f in obs if f is not None), None)
         rows.append((lbl, [ref] + list(found[key])
-                     + ([rtofs] if rtofs is not None else [])))
+                     + ([rtofs[st]] if has_rtofs else [])))
     if not rows:
         return None
     # One scale across every panel: these are states, so the point is whether
@@ -1466,16 +1469,17 @@ def fig_verif_diffs(data, cfg, grid, maps, prod):
     names = P.exp_names(data)
     realm = LV.product_realm(prod)
     found = dict(_rows_for(maps, names, '/%s/verif/' % realm))
-    # the RTOFS nowcast as a last column, the same in both rows
-    rtofs = _rtofs_field(maps, realm,
-                         '%s_%s_diff_k0' % (prod, LV.RTOFS_STATE))
-    extra = [rtofs] if rtofs is not None else []
-    rows = [(lbl, list(found['%s_%s_diff_k0' % (prod, st)]) + extra)
+    # RTOFS as a last column: its background (n024) and analysis (n000)
+    rtofs = {st: _rtofs_field(maps, realm, '%s_%s_diff_k0' % (prod, st))
+             for st in LV.RTOFS_STATES}
+    has_rtofs = any(f is not None for f in rtofs.values())
+    rows = [(lbl, list(found['%s_%s_diff_k0' % (prod, st)])
+             + ([rtofs[st]] if has_rtofs else []))
             for st, lbl in (('bkg', 'background'), ('ana', 'analysis'))
             if '%s_%s_diff_k0' % (prod, st) in found]
     if not rows:
         return None
-    names = list(names) + ([LV.RTOFS_LABEL] if extra else [])
+    names = list(names) + ([LV.RTOFS_LABEL] if has_rtofs else [])
     spec = LV.PRODUCTS[prod]
     # cfg['map_limits']['verif_diff'][<product>] fixes the +/- scale; without
     # it the 99th percentile decides, which the river plumes a quarter-degree

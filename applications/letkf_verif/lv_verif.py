@@ -38,8 +38,10 @@ better or worse than the operational system does. It is HYCOM's state on its
 averaged into the model cell whose centre is nearest (`_curvilinear_index`,
 a KD-tree, so RTOFS alone needs scipy), and it is then scored by the very
 code that scores an experiment (`_score`). It is cached as the pseudo-
-experiment RTOFS, with one state: a nowcast has no background, and it is
-kept under 'ana' because it is an analysis.
+experiment RTOFS with the experiments' two states: 'ana' is the 00Z nowcast
+(n000) that starts each daily run, and 'bkg' is the previous day's run
+carried 24 h to the same 00Z (n024) -- the model state that the analysis
+then corrects, so the pair reads as a background and an analysis.
 """
 
 import glob
@@ -124,9 +126,12 @@ PRODUCTS = {
 # The RTOFS nowcast, as downloaded from the HPSS run history by
 # display_diags/get_hpss_rtofs.py: <path>/YYYYMMDD/rtofs_glo_2ds_nHHH_*.nc,
 # where the day directory is the day the archive was written and holds the
-# nowcast of the day BEFORE it -- n000/n006/n012/n018 are 00/06/12/18Z of
-# that previous day (the file's own MT/Date say so, and valid_time checks
-# it). Hence {next}, the day after the cycle, and {H}, its hour.
+# nowcast of the day BEFORE it: n000 is 00Z of that previous day and n024
+# the same run 24 h on, 00Z of the archive's own day (the file's own MT/Date
+# say so, and valid_time checks it). So at a 00Z cycle the analysis is n000
+# in {next}, the day after the cycle, and the background is n024 in {Ymd},
+# the cycle's own day: the run that started a day earlier, reaching the
+# cycle with nothing from that cycle's analysis in it.
 #
 # Configured as `rtofs: <dir>` among `verification: products:`, though it is
 # not a product: it is scored against them. Keyed by the L4 product each
@@ -138,7 +143,7 @@ PRODUCTS = {
 #   valid_time    the file's MT must be the cycle, or it is not scored
 RTOFS = 'RTOFS'                      # its name in the cache, maps and legends
 RTOFS_LABEL = 'RTOFS nowcast'
-RTOFS_STATE = 'ana'
+RTOFS_STATES = ('bkg', 'ana')        # in STATES order
 # Only the 00Z nowcast is scored. Each archived day is one 24-h nowcast run
 # that starts from that day's analysis at 00Z; 06/12/18Z are the same run
 # carried forward by the model, so their error grows through the day and
@@ -148,14 +153,25 @@ RTOFS_HOURS = ('00',)
 _RTOFS = dict(lat='Latitude', lon='Longitude', idx=(0,), curvilinear=True,
               valid_time=True)
 _RTOFS_FILE = '{next}/rtofs_glo_2ds_n0{H}_%s.nc'
+# the background: the 24-h point of the run started the day before
+_RTOFS_BKG_FILE = '{Ymd}/rtofs_glo_2ds_n024_%s.nc'
+
+
+def _rtofs_field(kind, var):
+    return dict(_RTOFS, pattern=_RTOFS_FILE % kind,
+                bkg_pattern=_RTOFS_BKG_FILE % kind, var=var)
+
+
 RTOFS_FIELDS = {
-    'adt': dict(_RTOFS, pattern=_RTOFS_FILE % 'diag', var='ssh'),
-    'sss': dict(_RTOFS, pattern=_RTOFS_FILE % 'prog', var='sss'),
-    'sst': dict(_RTOFS, pattern=_RTOFS_FILE % 'prog', var='sst'),
+    'adt': _rtofs_field('diag', 'ssh'),
+    'sss': _rtofs_field('prog', 'sss'),
+    'sst': _rtofs_field('prog', 'sst'),
     # 0 over open water and finite on every ocean point, so the product's
     # own mask alone decides, as it does for the model's aice_h
-    'icec': dict(_RTOFS, pattern=_RTOFS_FILE % 'ice', var='ice_coverage'),
+    'icec': _rtofs_field('ice', 'ice_coverage'),
 }
+# the verification record's key for each state's RTOFS file
+RTOFS_FILE_KEYS = {'ana': 'rtofs_file', 'bkg': 'rtofs_bkg_file'}
 
 
 class ProductTimeError(ValueError):
@@ -247,12 +263,27 @@ def rtofs_products(cfg):
 
 
 def rtofs_path(cfg, prod, cycle):
-    """The RTOFS file valid at this cycle holding the field scored against
-    `prod`, or None."""
+    """The RTOFS nowcast (n000) valid at this cycle holding the field scored
+    against `prod`, or None."""
     d = rtofs_dir(cfg)
     if d is None or prod not in RTOFS_FIELDS:
         return None
     return _resolve(d, RTOFS_FIELDS[prod]['pattern'], cycle)
+
+
+def rtofs_bkg_path(cfg, prod, cycle):
+    """The RTOFS background (n024 of the previous day's run) valid at this
+    cycle holding the field scored against `prod`, or None."""
+    d = rtofs_dir(cfg)
+    if d is None or prod not in RTOFS_FIELDS:
+        return None
+    return _resolve(d, RTOFS_FIELDS[prod]['bkg_pattern'], cycle)
+
+
+def rtofs_state_paths(cfg, prod, cycle):
+    """{state: RTOFS file or None} for both states (RTOFS_STATES)."""
+    return {'bkg': rtofs_bkg_path(cfg, prod, cycle),
+            'ana': rtofs_path(cfg, prod, cycle)}
 
 
 def product_paths_in_time(cfg, name, cycle):
@@ -632,15 +663,19 @@ def verify(grid, exp, cycle, cfg, regions, model_level, realm='ocean',
 
 
 def verify_rtofs(grid, cycle, cfg, regions):
-    """Score the RTOFS nowcast against each configured product, exactly as
-    `verify` scores an experiment's analysis.
+    """Score RTOFS against each configured product, exactly as `verify`
+    scores an experiment: its background (n024 of the previous day's run)
+    and its analysis (the n000 nowcast), each where its file is on disk.
 
     Returns (scores, maps, tried) shaped as an experiment's: scores
-    {product: {'ana': {region: {...}}, 'file': product file, 'rtofs_file':
-    RTOFS file}}, maps keyed '<realm>/verif/<product>_ana[_diff]_k0' (the
-    product itself is not repeated: each experiment caches it), and tried
-    {product: RTOFS file name, None where it or the product's file did not
-    resolve, so a later run looks again, or the reason it was refused}.
+    {product: {'bkg'/'ana': {region: {...}}, 'file': product file,
+    'rtofs_file' / 'rtofs_bkg_file': the RTOFS file each state came from}},
+    maps keyed '<realm>/verif/<product>_<state>[_diff]_k0' (the product
+    itself is not repeated: each experiment caches it), and tried {product:
+    None where no RTOFS file, or no product file, resolved, so a later run
+    looks again; else {'rtofs_file', 'rtofs_bkg_file': the file scored, None
+    where it is not on disk yet, or the reason it was refused; 'product':
+    the product's signature}}.
     """
     scores, maps, tried = {}, {}, {}
     if not rtofs_scored_at(cycle):
@@ -648,36 +683,52 @@ def verify_rtofs(grid, cycle, cfg, regions):
     conf = configured(cfg)
     for name in rtofs_products(cfg):
         spec, rspec = PRODUCTS[name], RTOFS_FIELDS[name]
-        rpath = rtofs_path(cfg, name, cycle)
-        if rpath is None:
+        paths = rtofs_state_paths(cfg, name, cycle)
+        if not any(paths.values()):
             tried[name] = None
-            print('  ! verification %s: no RTOFS nowcast for %s under %s'
+            print('  ! verification %s: no RTOFS file for %s under %s'
                   % (name, cycle, rtofs_dir(cfg)))
             continue
-        try:
-            fld, _e, _k = load_product(grid, rpath, rspec, cycle)
-        except ProductTimeError as exc:
-            print('  ! verification %s: %s -- RTOFS not scored' % (name, exc))
-            tried[name] = 'refused: %s' % exc
-            continue
+        fields, files = {}, {}
+        for state in RTOFS_STATES:
+            rpath = paths[state]
+            if rpath is None:
+                files[state] = None
+                continue
+            try:
+                fields[state] = load_product(grid, rpath, rspec, cycle)[0]
+                files[state] = os.path.basename(rpath)
+            except ProductTimeError as exc:
+                print('  ! verification %s: %s -- RTOFS %s not scored'
+                      % (name, exc, state))
+                files[state] = 'refused: %s' % exc
         product_tried = {}
-        ref = _reference(grid, cfg, name, conf[name], cycle, product_tried)
-        if ref is None:
+        ref = None
+        if fields:
+            ref = _reference(grid, cfg, name, conf[name], cycle,
+                             product_tried)
+        if fields and ref is None:
             tried[name] = None
             continue
+        tried[name] = dict(((RTOFS_FILE_KEYS[st], files[st])
+                            for st in RTOFS_STATES),
+                           product=product_tried.get(name))
+        if ref is None:
+            continue                        # every file present was refused
         path, obs, err, keep = ref
-        tried[name] = os.path.basename(rpath)
-        got = _score(grid, fld, obs, err, keep, spec, regions)
-        if got is None:
-            continue
-        stats, fmap, dmap, _obs = got
         realm = spec.get('realm', 'ocean')
-        maps['%s/verif/%s_%s_k0' % (realm, name, RTOFS_STATE)] = fmap
-        maps['%s/verif/%s_%s_diff_k0' % (realm, name, RTOFS_STATE)] = dmap
-        scores[name] = {RTOFS_STATE: stats, 'file': os.path.basename(path),
-                        'rtofs_file': os.path.basename(rpath)}
-        tried[name] = {'rtofs_file': os.path.basename(rpath),
-                       'product': product_tried.get(name)}
+        per_state = {}
+        for state, fld in fields.items():
+            got = _score(grid, fld, obs, err, keep, spec, regions)
+            if got is None:
+                continue
+            per_state[state], fmap, dmap, _obs = got
+            maps['%s/verif/%s_%s_k0' % (realm, name, state)] = fmap
+            maps['%s/verif/%s_%s_diff_k0' % (realm, name, state)] = dmap
+            per_state[RTOFS_FILE_KEYS[state]] = files[state]
+        if per_state:
+            per_state['file'] = os.path.basename(path)
+            scores[name] = per_state
     return scores, maps, tried
 
 

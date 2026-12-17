@@ -421,11 +421,10 @@ def fig_obs_fit(cycles, cfg):
     return written
 
 
-# The RTOFS nowcast's line: one per panel (a nowcast has no background), in
-# the neutral ink the WOA reference uses elsewhere, so it reads as the
-# operational system rather than as one more experiment
-RTOFS_STYLE = dict(color=P.INK2, lw=1.6, mfc=P.INK2, mec=P.SURFACE, mew=0.8,
-                   zorder=4)
+# RTOFS's lines, solid background (n024) and dashed analysis (n000) as the
+# experiments', in the neutral ink the WOA reference uses elsewhere, so they
+# read as the operational system rather than as one more experiment
+RTOFS_STYLE = dict(color=P.INK2, mew=0.8, zorder=4)
 
 
 def fig_verif_series(cycles, cfg):
@@ -478,12 +477,20 @@ def fig_verif_series(cycles, cfg):
             series = {n: (rms(n, p, 'bkg', reg), rms(n, p, 'ana', reg))
                       for n in names}
             lines = _time_lines(ax, t, series, col, single)
-            # the RTOFS nowcast against the same product, where it was scored
-            rt = rms(LV.RTOFS, p, LV.RTOFS_STATE, reg)
-            if np.any(np.isfinite(rt)):
+            # RTOFS against the same product, where it was scored
+            for st in LV.RTOFS_STATES:
+                rt = rms(LV.RTOFS, p, st, reg)
+                if not np.any(np.isfinite(rt)):
+                    continue
+                bkg = st == 'bkg'
                 tt, vv = _finite(t, rt)
                 ax.plot(tt, vv, marker='s', ms=5 if single else 3.5,
-                        ls='none' if single else '-', label=LV.RTOFS_LABEL,
+                        mfc=P.INK2 if bkg else P.SURFACE,
+                        mec=P.SURFACE if bkg else P.INK2,
+                        ls='none' if single else ('-' if bkg else (0, (3, 2))),
+                        lw=1.6 if bkg else 1.4,
+                        label='%s %s' % (LV.RTOFS_LABEL,
+                                         'background' if bkg else 'analysis'),
                         **RTOFS_STYLE)
                 lines = True
             if not lines:
