@@ -7,7 +7,7 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=04:00:00
+#SBATCH --time=06:00:00
 #SBATCH --output=slurm-%j.log
 
 # The verification job: precompute + build the LETKF-verif comparison
@@ -401,7 +401,7 @@ cycles = [str(c) for c in cfg['cycles']]
 print('NCYC=%d' % len(cycles))
 print('ALL_CYCLES="%s"' % ' '.join(cycles))
 print('EXPS="%s"' % ' '.join(e.name for e in cfg['experiments']))
-print('declare -A CYCLES_FOR TODO_FOR')
+print('declare -A CYCLES_FOR TODO_FOR WAITING_FOR')
 for e in cfg['experiments']:
     # the cache precompute_experiment.py --outdir writes this experiment to
     ecfg = load_config(path, None, os.path.join(out, 'precompute-' + e.name),
@@ -409,8 +409,13 @@ for e in cfg['experiments']:
     # a cached cycle is redone too when a gridded product it was not scored
     # against has turned up since (e.g. the RTOFS nowcast, which reaches
     # HPSS a day or two after its cycle); that redoes only the verification
+    # a cycle past the download tracker waits until it is whole
     todo = [c for c in cycles
-            if force or not is_cached(ecfg, c) or verif_stale(ecfg, c)]
+            if (verif_stale(ecfg, c) if is_cached(ecfg, c) and not force
+                else e.downloaded(c))]
+    waiting = [c for c in cycles
+               if not is_cached(ecfg, c) and not e.downloaded(c)]
+    print('WAITING_FOR[%s]=%d' % (e.name, len(waiting)))
     print('CYCLES_FOR[%s]="%s"' % (e.name, ' '.join(cycles)))
     print('TODO_FOR[%s]="%s"' % (e.name, ' '.join(todo)))
 PY
@@ -444,19 +449,21 @@ total=0
 for exp in $EXPS; do
     total=$(( total + $(words "${TODO_FOR[$exp]}") ))
 done
-[ "$total" -eq 0 ] && echo "-- every experiment has all $NCYC cycles cached -- nothing to precompute"
+[ "$total" -eq 0 ] && echo "-- every experiment has every downloaded cycle cached -- nothing to precompute"
 chunk=$(chunk_size "$total")
 reset_load
 for exp in $EXPS; do
     CACHES+=(--cache "$OUT/precompute-$exp/cache")
     n=$(words "${TODO_FOR[$exp]}")
+    late=${WAITING_FOR[$exp]}
+    [ "$late" -gt 0 ] && echo "-- $exp: $late of $NCYC cycles not fully downloaded yet (cycles.yaml) -- left for a later run"
     if [ "$n" -eq 0 ]; then
-        echo "-- $exp: all $NCYC cycles cached -- skipping precompute"
+        echo "-- $exp: all $(( NCYC - late )) downloaded cycles cached -- skipping precompute"
         continue
     fi
     # shellcheck disable=SC2086
     mapfile -t parts < <(chunks "$chunk" ${TODO_FOR[$exp]})
-    echo "-- $exp: $n of $NCYC cycles to compute ($(( $(words "${CYCLES_FOR[$exp]}") - n )) cached), in ${#parts[@]} step(s)"
+    echo "-- $exp: $n of $NCYC cycles to compute ($(( NCYC - n - late )) cached), in ${#parts[@]} step(s)"
     k=0
     for part in "${parts[@]}"; do
         k=$(( k + 1 ))
