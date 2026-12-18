@@ -122,12 +122,22 @@ def test_non_aligned_cycles_are_accepted(tmp_path):
     assert 'stop: "2024010112"' in (comparisons[1] / 'experiments.yaml').read_text()
 
 
-def test_archive_failure_never_submits(tmp_path):
+def test_archive_failure_verifies_what_was_retrieved(tmp_path):
+    """One experiment's archive is not ready: the rest goes ahead, and the
+    exit status still says something failed."""
     args, comparisons, fake_archive = workflow(tmp_path)
-    write(fake_archive, 'raise SystemExit(1)\n')
-    assert run(args, tmp_path).returncode != 0
-    assert not (tmp_path / 'calls').exists()
-    assert '2024010106' in (comparisons[0] / 'experiments.yaml').read_text()
+    write(fake_archive, 'from pathlib import Path\n'
+          'Path(%r).write_text("last_extracted_cycle: 2024010200\\n")\n'
+          'raise SystemExit(1)\n' % str(tmp_path / 'archive/one/cycles.yaml'))
+    result = run(args, tmp_path)
+    assert result.returncode == 1
+    assert 'Archive retrieval failed (exit 1' in result.stderr
+    assert len((tmp_path / 'calls').read_text().splitlines()) == 2
+    assert '2024010200' in (comparisons[0] / 'experiments.yaml').read_text()
+    # the cycles that did arrive are plotted, and only those
+    plots = (tmp_path / 'cycles').read_text().splitlines()
+    assert len(plots) == 1
+    assert '--after-cycle 2024010112 --through-cycle 2024010200' in plots[0]
 
 
 def test_untracked_root_fails_only_that_comparison(tmp_path):
@@ -235,6 +245,32 @@ def test_failed_extraction_preserves_tracker(tmp_path, monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         get_hpss_arch.extract_last_dir('/archive', listing, tracker)
     assert yaml.safe_load(tracker.read_text())['last_extracted_cycle'] == '2024010100'
+
+
+def test_htar_error_is_logged_and_other_experiments_go_on(tmp_path, monkeypatch, caplog):
+    for name in ('late', 'fine'):
+        (tmp_path / name).mkdir()
+        write(tmp_path / name / 'cycles.yaml', "last_extracted_cycle: '2024010100'\n")
+    config = write(tmp_path / 'archive.yaml', yaml.safe_dump({
+        'local hpss root': str(tmp_path),
+        'experiments': [{'pslot': n, 'HPSS root': '/hpss'} for n in ('late', 'fine')]}))
+
+    def command(cmd, check, **kwargs):
+        if cmd[0] == 'hsi':
+            write(Path(cmd[2]), '/hpss/x/2024010106\n')
+        elif '/late/' in cmd[2]:
+            raise subprocess.CalledProcessError(
+                72, cmd, output='ERROR: No such file: x.tar.idx\nHTAR: HTAR FAILED\n', stderr='')
+        return subprocess.CompletedProcess(cmd, 0, stdout='', stderr='')
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(get_hpss_arch.subprocess, 'run', command)
+    with pytest.raises(RuntimeError, match='failed for: late$'):
+        get_hpss_arch.main(str(config))
+    assert 'ERROR: No such file: x.tar.idx' in caplog.text
+    last = {n: str(yaml.safe_load((tmp_path / n / 'cycles.yaml').read_text())
+                   ['last_extracted_cycle']) for n in ('late', 'fine')}
+    assert last == {'late': '2024010100', 'fine': '2024010106'}
 
 
 # An excerpt of a real 'htar -tf' listing (gdasocean_analysis.tar, 2026010600)
@@ -353,15 +389,13 @@ def test_partial_retrieval_and_failed_gallery_are_retried(tmp_path):
     write(fake_archive, 'from pathlib import Path\n'
           'Path(%r).write_text("last_extracted_cycle: 2024010200\\n")\n'
           'raise SystemExit(1)\n' % str(tmp_path / 'archive/one/cycles.yaml'))
-    assert run(args, tmp_path).returncode != 0
-    assert not (tmp_path / 'cycles').exists()
-
-    write(fake_archive, 'print("archive complete")\n')
     site = tmp_path / 'site.py'
     original_site = site.read_text()
     write(site, 'import sys\n'
           'sys.exit(1 if sys.argv[1].endswith("/one") else 0)\n')
+    # plotted though another archive failed, but its gallery update failed
     assert run(args, tmp_path).returncode != 0
+    write(fake_archive, 'print("archive complete")\n')
     assert len((tmp_path / 'cycles').read_text().splitlines()) == 1
     write(site, original_site)
     result = run(args, tmp_path)
