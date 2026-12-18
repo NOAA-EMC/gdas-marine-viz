@@ -249,9 +249,16 @@ def main(argv=None):
         archive = read_yaml(config)
         archive_root, cycle_state = initialize_cycle_state(archive, state_path)
         print('Retrieving archives using %s' % config, flush=True)
-        subprocess.run([sys.executable, str(args.archive_script.resolve()),
-                        '--yaml_file', str(config)], check=True)
+        retrieval = subprocess.run([sys.executable, str(args.archive_script.resolve()),
+                                    '--yaml_file', str(config)])
         failures = []
+        if retrieval.returncode:
+            # One late or broken archive must not hold back the rest. Each
+            # tracker names the last cycle extracted whole, and everything
+            # below goes by the trackers; the next run retries from there.
+            print('Archive retrieval failed (exit %s, see above); verifying what '
+                  'was retrieved' % retrieval.returncode, file=sys.stderr, flush=True)
+            failures.append(config)
         submitted = []
         for directory in comparisons:
             try:
