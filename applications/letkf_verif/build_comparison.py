@@ -90,6 +90,10 @@ def main(argv=None):
                     help='redo the rejoin and redraw every figure; by default '
                          'a cycle whose cache has not changed since it was '
                          'joined or drawn is skipped')
+    ap.add_argument('--tar', choices=('update', 'full', 'none'),
+                    default='update',
+                    help='the report tarball: append only what changed '
+                         '(default), rewrite it whole, or skip it')
     ap.add_argument('--skip', action='append', default=None,
                     choices=['rejoin', 'obsspace', 'obsbins', 'statespace',
                              'timeseries', 'fronts', 'stability', 'grep',
@@ -161,7 +165,8 @@ def main(argv=None):
         ('tsdiag', 'T-S diagrams',
          lambda: plot_tsdiag.main(common + force)),
         ('scorecard', 'scorecard', lambda: scorecard.main(common)),
-        ('report', 'HTML report', lambda: build_report.main(common)),
+        ('report', 'HTML report',
+         lambda: build_report.main(common + ['--tar', a.tar])),
     ]
     todo = [s for s in stages if s[0] not in skip]
     for i, (name, label, run) in enumerate(todo, 1):

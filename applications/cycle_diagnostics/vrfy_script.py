@@ -4,6 +4,7 @@ import gen_eva_obs_yaml
 import marine_eva_post
 from multiprocessing import Process
 from soca_vrfy import statePlotter, plotConfig
+from vrfy_inputs import first_match, existing_file, drop_depth_sections
 import subprocess
 import glob
 
@@ -23,30 +24,12 @@ else:
     exit(1)
 del matching_paths
 
-com_ice_history = os.getenv('COM_ICE_HISTORY_PREV')
-com_ocean_history = os.getenv('COM_OCEAN_HISTORY_PREV')
+# The previous cycle's history (may contain wild cards). None if it is missing.
+com_ice_history = first_match(os.getenv('COM_ICE_HISTORY_PREV'))
+com_ocean_history = first_match(os.getenv('COM_OCEAN_HISTORY_PREV'))
+print(com_ice_history)
+print(com_ocean_history)
 plot_background = os.getenv('PLOT_BACKGROUND', 'OFF').upper() == 'ON'
-if plot_background:
-    # resolve the comout path since it may contain wild cards
-    matching_paths = glob.glob(com_ice_history)
-    if matching_paths:
-        com_ice_history = matching_paths[0]  # Assuming you want the first match
-        print(com_ice_history)
-    else:
-        print(com_ice_history)
-        print("No matching paths found")
-        exit(1)
-    del matching_paths
-    # resolve the comout path since it may contain wild cards
-    matching_paths = glob.glob(com_ocean_history)
-    if matching_paths:
-        com_ocean_history = matching_paths[0]  # Assuming you want the first match
-        print(com_ocean_history)
-    else:
-        print(com_ocean_history)
-        print("No matching paths found")
-        exit(1)
-    del matching_paths
 
 cyc = os.getenv('cyc')
 RUN = os.getenv('RUN')
@@ -55,7 +38,21 @@ bcyc = str((int(cyc) - 3) % 24).zfill(2)
 gcyc = str((int(cyc) - 6) % 24).zfill(2)
 grid_file = os.path.join(comout, f'{RUN}.t' + bcyc + 'z.ocngrid.nc')
 
-layer_file = os.path.join(com_ocean_history, f'{RUN}.t' + gcyc + 'z.inst.f006.nc')
+# The previous cycle's 6-h forecast is the background, and its layer thicknesses
+# ('h') are what every depth section needs. An experiment's first downloaded
+# cycle has no previous cycle, so plot what can be plotted without it rather
+# than fail the whole cycle (and hold back the tracker that cron advances).
+ice_bkg_file = existing_file(com_ice_history, f'{RUN}.t{gcyc}z.inst.f006.nc')
+ocean_bkg_file = existing_file(com_ocean_history, f'{RUN}.t{gcyc}z.inst.f006.nc')
+layer_file = ocean_bkg_file
+if layer_file is None:
+    print(f"Warning: no previous-cycle ocean history {RUN}.t{gcyc}z.inst.f006.nc under "
+          f"{os.getenv('COM_OCEAN_HISTORY_PREV')}; skipping the depth sections that need it")
+if plot_background and not (ice_bkg_file and ocean_bkg_file):
+    print(f"Warning: previous-cycle history {RUN}.t{gcyc}z.inst.f006.nc missing under "
+          f"{os.getenv('COM_ICE_HISTORY_PREV')} or {os.getenv('COM_OCEAN_HISTORY_PREV')}; "
+          "skipping the background plots")
+    plot_background = False
 
 # bkg_err grid file path based on the system's hostname
 hpcname = os.getenv('HPCname')
@@ -345,7 +342,7 @@ if plot_letkf_ensemble:
 if plot_background:
     print('Plotting background')
     config_bkg = [plotConfig(grid_file=grid_file,
-                             data_file=os.path.join(com_ice_history, f'{RUN}.t{gcyc}z.inst.f006.nc'),
+                             data_file=ice_bkg_file,
                              variables_horiz={'aice_h': [0.0, 1.0],
                                               'hi_h': [0.0, 4.0],
                                               'hs_h': [0.0, 0.5]},
@@ -354,7 +351,7 @@ if plot_background:
                              vrfyout=os.path.join(vrfyout, 'vrfy', 'bkg')),   # sea ice background
                   plotConfig(grid_file=grid_file,
                              layer_file=layer_file,
-                             data_file=os.path.join(com_ocean_history, f'{RUN}.t{gcyc}z.inst.f006.nc'),
+                             data_file=ocean_bkg_file,
                              lats=np.arange(-60, 60, 10),
                              lons=np.arange(-280, 80, 30),
                              variables_zonal={'Temp': [-1.8, 34.0],
@@ -417,6 +414,9 @@ def plot_marine_vrfy(config):
     ocnvrfyPlotter = statePlotter(config)
     ocnvrfyPlotter.plot()
 
+
+# Without the previous cycle's layer thicknesses, draw only the maps
+drop_depth_sections(configs)
 
 # Number of processes
 num_processes = len(configs)

@@ -19,7 +19,6 @@ import os
 import re
 import subprocess
 import sys
-import tarfile
 from string import Template
 
 import numpy as np
@@ -32,6 +31,7 @@ import lv_plot as P  # noqa: E402
 import lv_verif as LV  # noqa: E402
 import plot_statespace as PS  # noqa: E402
 from lv_common import basin_regions, load_config, region_list  # noqa: E402
+from report_tar import update_tarball  # noqa: E402
 
 # Page size at which we say something in the log. ADVISORY ONLY: nothing is
 # dropped, downscaled or refused above it, and the exit code is unaffected --
@@ -2704,6 +2704,13 @@ TAIL = r"""
 """
 
 
+def complete_marker(out):
+    """<report stem>.complete beside the report: written last by main(), once
+    every page and the tarball are, and removed when a build starts."""
+    return os.path.join(os.path.dirname(os.path.abspath(out)),
+                        os.path.splitext(os.path.basename(out))[0] + '.complete')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('config', nargs='?', default=None,
@@ -2723,6 +2730,11 @@ def main(argv=None):
                     help='inline every figure as base64 instead of linking '
                          'it from the figures directory (single-file pages, '
                          'tens of MB each)')
+    ap.add_argument('--tar', choices=('update', 'full', 'none'),
+                    default='update',
+                    help='the tarball of pages + figures: append only what '
+                         'changed since the last run (default), rewrite it '
+                         'whole, or skip it')
     a = ap.parse_args(argv)
     a.config = a.config or a.config_opt
     cfg = load_config(a.config, a.root, a.outdir, a.cache)
@@ -2732,6 +2744,9 @@ def main(argv=None):
     # exist yet.
     page_dir = os.path.dirname(os.path.abspath(out))
     os.makedirs(page_dir, exist_ok=True)
+    marker = complete_marker(out)
+    if os.path.exists(marker):        # until this run has written it again
+        os.remove(marker)
     global EMBED, FIG_REL
     EMBED = a.embed
     # Pages link figures relative to their own directory; the tarball keeps
@@ -2766,12 +2781,31 @@ def main(argv=None):
              sum(os.path.getsize(p) for p in packed) / 1e6, page_dir))
     tar_path = os.path.join(
         page_dir, os.path.splitext(os.path.basename(out))[0] + '.tar')
-    with tarfile.open(tar_path, 'w') as tf:
-        for f in html_files:
-            tf.add(os.path.join(page_dir, f), arcname=f)
-        for p, rel in sorted(packed.items()):
-            tf.add(p, arcname=rel)
-    print('wrote %s (%.0f MB)' % (tar_path, os.path.getsize(tar_path) / 1e6))
+    if a.tar != 'none':
+        # Appends only the pages and figures that changed (report_tar.py);
+        # a later copy of a path wins when the tarball is unpacked.
+        sources = ([(os.path.join(page_dir, f), f) for f in html_files]
+                   + sorted(packed.items()))
+        t = update_tarball(tar_path, sources, full=(a.tar == 'full'))
+        if t['mode'] == 'full':
+            print('wrote %s in full (%.0f MB; %s)'
+                  % (tar_path, t['tar_bytes'] / 1e6, t['why']))
+        else:
+            print('%s %s: %d of %d members written (%.0f MB); %.0f MB, of '
+                  'which %.0f MB superseded copies'
+                  % ('updated' if t['mode'] == 'append' else 'unchanged',
+                     tar_path, t['written'], t['members'],
+                     t['written_bytes'] / 1e6, t['tar_bytes'] / 1e6,
+                     t['dead_bytes'] / 1e6))
+
+    # Last: every page, and the tarball unless --tar none, is written.
+    # run_verif.sh carries on past a failed report, so run_daily.sh publishes
+    # only on a fresh marker. Missing figures (below) are advisory and do not
+    # hold it back.
+    with open(marker, 'w') as fh:
+        fh.write('pages: %s\ntarball: %s\n'
+                 % (' '.join(os.path.basename(p) for p, _ in pages),
+                    'none' if a.tar == 'none' else os.path.basename(tar_path)))
 
     if over:
         # Only reachable with --embed: a linked page is a few hundred KB.

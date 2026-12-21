@@ -95,7 +95,7 @@ Everything lands under `--outdir`.
 | File | Description |
 |---|---|
 | `letkf_verification.html` | The report, thirteen linked pages (`_02_usage` … `_13_ts`); figures are linked from `figs/`, not embedded (`build_report.py --embed` inlines them) |
-| `letkf_verification.tar` | The pages plus every figure they link, laid out so the links hold once unpacked; written on every run |
+| `letkf_verification.tar` | The pages plus every figure they link, laid out so the links hold once unpacked. Each run appends only the pages and figures that changed, recorded in `letkf_verification.tar.index.json`; a path can appear more than once, and unpacking keeps the newest. It is rewritten whole when superseded copies pass half its live size, when the index does not match it (e.g. a job killed while writing), or with `BUILD_OPTS="--tar full"`; `--tar none` skips it |
 | `scorecard.md` | Every experiment against the reference, with a paired Wilcoxon test over cycles |
 | `figs/obs_*.png` | Departures, consistency, rank histograms, spread&ndash;skill, profiles by region |
 | `figs/atmos_maps_<cycle>.png`, `figs/atmos_region_<region>.png` | Atmospheric forcing over the ocean (10 m wind, stress, net heat flux, precipitation, 2 m temperature) from the coupled atmosphere history: per-cycle maps and regional means against cycle (section 10) |
