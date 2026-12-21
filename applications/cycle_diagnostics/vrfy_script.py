@@ -153,12 +153,30 @@ if plot_ensemble_b:
 
     configs.extend(config_ens)
 
+
+def bkgerr_stddev_file(realm):
+    """The parametric-B stddev file for one realm ('ocean' or 'ice').
+
+    The HPSS archives keep it under analysis/<realm>/bmatrix/, while a live
+    COMROOT keeps it in <cyc>/bmatrix/<realm>/. Both layouts are tried, in the
+    same order as letkf_verif/lv_bkgerr.py. If neither exists, the archive path
+    is returned so that the failure names the file it expected.
+    """
+    analysis = os.path.dirname(os.path.normpath(comout))   # .../<cyc>/analysis
+    candidates = [os.path.join(analysis, realm, 'bmatrix'),
+                  os.path.join(os.path.dirname(analysis), 'bmatrix', realm)]
+    for d in candidates:
+        hits = sorted(glob.glob(os.path.join(d, '*bkgerr_parametric_stddev.nc')))
+        if hits:
+            return hits[0]
+    return os.path.join(candidates[0], f'{RUN}.t{cyc}z.bkgerr_parametric_stddev.nc')
+
+
 # Parametric B plotting configuration
 if plot_parametric_b:
     print('Plotting parametric B diagnostics')
     config_bkgerr = [plotConfig(grid_file=grid_file_bkgerr,
-                                data_file=os.path.join(comout, os.path.pardir, os.path.pardir,
-                                                       'bmatrix', 'ice', f'{RUN}.t' + cyc + 'z.ice.bkgerr_stddev.nc'),
+                                data_file=bkgerr_stddev_file('ice'),
                                 variables_horiz={'aice_h': [0.0, 0.3],
                                                  **ice_thickness_vars([0.0, 2.0], [0.0, 0.2])},
                                 colormap='gist_ncar',
@@ -166,8 +184,7 @@ if plot_parametric_b:
                                 vrfyout=os.path.join(vrfyout, 'vrfy', 'bkgerr')),   # sea ice bkgerr stddev
                      plotConfig(grid_file=grid_file_bkgerr,
                                 layer_file=grid_file_bkgerr,
-                                data_file=os.path.join(comout, os.path.pardir, os.path.pardir,
-                                                       'bmatrix', 'ocean', f'{RUN}.t' + cyc + 'z.ocean.bkgerr_stddev.nc'),
+                                data_file=bkgerr_stddev_file('ocean'),
                                 lats=np.arange(-60, 60, 10),
                                 lons=np.arange(-280, 80, 30),
                                 variables_zonal={'Temp': [0, 2],
