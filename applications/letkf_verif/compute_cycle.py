@@ -633,6 +633,12 @@ def run_one(cfg, cycle, grid, work, force=False, verbose=True,
             '%s %s' % (n, ','.join(p) or 'nothing new')
             for n, p in done.items()))
 
+    # A cycle past the download tracker can still resolve its background,
+    # which a var experiment keeps under the previous cycle. Cached with that
+    # alone, it would count as done and never gain its analysis.
+    if not any(e.downloaded(cycle) for e in cfg['experiments']):
+        return 'absent', 'not fully downloaded yet (cycles.yaml)'
+
     # NOT gated on cycle_is_present() here: that only checks each
     # experiment's OWN analysis directory for this cycle, but a var-kind
     # experiment's background is looked up under a DIFFERENT (earlier)

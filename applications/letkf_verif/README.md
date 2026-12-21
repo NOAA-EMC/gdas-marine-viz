@@ -95,7 +95,7 @@ Everything lands under `--outdir`.
 | File | Description |
 |---|---|
 | `letkf_verification.html` | The report, thirteen linked pages (`_02_usage` … `_13_ts`); figures are linked from `figs/`, not embedded (`build_report.py --embed` inlines them) |
-| `letkf_verification.tar` | The pages plus every figure they link, laid out so the links hold once unpacked; written on every run |
+| `letkf_verification.tar` | The pages plus every figure they link, laid out so the links hold once unpacked. Each run appends only the pages and figures that changed, recorded in `letkf_verification.tar.index.json`; a path can appear more than once, and unpacking keeps the newest. It is rewritten whole when superseded copies pass half its live size, when the index does not match it (e.g. a job killed while writing), or with `BUILD_OPTS="--tar full"`; `--tar none` skips it |
 | `scorecard.md` | Every experiment against the reference, with a paired Wilcoxon test over cycles |
 | `figs/obs_*.png` | Departures, consistency, rank histograms, spread&ndash;skill, profiles by region |
 | `figs/atmos_maps_<cycle>.png`, `figs/atmos_region_<region>.png` | Atmospheric forcing over the ocean (10 m wind, stress, net heat flux, precipitation, 2 m temperature) from the coupled atmosphere history: per-cycle maps and regional means against cycle (section 10) |
@@ -205,15 +205,18 @@ For example, with cron output redirected to a writable log:
 0 6 * * * bash -l /path/to/gdas-marine-viz/applications/letkf_verif/run_archive_verif.sh >> /path/to/archive-verif.log 2>&1
 ```
 
-After a successful retrieval, each comparison's `cycles.stop` advances (never
+After retrieval, each comparison's `cycles.stop` advances (never
 backwards) to the latest `last_extracted_cycle` among its configured
 experiments. Experiment roots must resolve to active entries in the HPSS YAML,
 and each must have a valid `cycles.yaml`. Each comparison is submitted from its
 own directory, even if the stop did not change, so a failed job or late-arriving
 experiment can be retried. Submissions run concurrently; the driver reports
-their job IDs without waiting for the comparison jobs. Extraction failures leave
-the tracker at the last fully extracted cycle and prevent all submissions;
-submission failures are reported after trying the others. Comparison job
+their job IDs without waiting for the comparison jobs. An extraction failure,
+such as a tarball or its index that HPSS does not have yet, stops that
+experiment at the cycle before and leaves its tracker there, to be retried on
+the next run. The other experiments are still retrieved, everything is
+submitted, and the driver exits non-zero. Cycles past an experiment's tracker
+are not computed for it until they are fully downloaded; submission failures are reported after trying the others. Comparison job
 failures cannot be reported by this driver after it exits; inspect Slurm status
 and each comparison's `slurm-<jobid>.log`. Individual stage failures can be advisory.
 
