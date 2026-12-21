@@ -195,6 +195,19 @@ class Experiment:
                                 Ymd=cycle[:8], HH=cycle[8:10],
                                 YYYYMMDDHH=cycle, realm=realm))
 
+    def downloaded(self, cycle):
+        """Whether ``cycle`` is fully on disk, going by the download tracker
+        get_hpss_arch.py keeps in the experiment's root: it names the last
+        cycle extracted whole, so anything later is absent or half-written.
+        An archive without a tracker is taken as complete."""
+        try:
+            with open(os.path.join(self.root, 'cycles.yaml')) as f:
+                last = str(yaml.safe_load(f)['last_extracted_cycle'])
+            parse_cycle(last)
+        except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
+            return True
+        return cycle <= last
+
     def _glob1(self, cycle, pattern, required=True):
         hits = sorted(glob.glob(os.path.join(self.dir_for(cycle), pattern)))
         if not hits:

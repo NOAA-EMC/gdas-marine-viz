@@ -207,6 +207,10 @@ def extract_last_dir(HPSS_root, hsi_output=None, result_file=None):
             except subprocess.CalledProcessError as e:
                 logger.error("Cycle %s: failed to extract %s (exit code %s): %s",
                              cycle_str, tarpath, e.returncode, " ".join(e.cmd[:3]))
+                # the listing's output is captured, so its reason shows only here
+                for line in ((e.stdout or "") + (e.stderr or "")).splitlines():
+                    if "ERROR" in line.upper() or "FAILED" in line.upper():
+                        logger.error("Cycle %s:   %s", cycle_str, line.strip())
                 logger.error("Stopping; %s left at last successful cycle", result_file)
                 raise
             logger.info("Cycle %s: finished %s in %.1f s",
@@ -249,7 +253,9 @@ def main(yaml_file):
 
         try:
             extract_last_dir(hpss_dir, hsi_output='out.txt', result_file='cycles.yaml')
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, OSError, RuntimeError, ValueError) as e:
+            # the others are still retrieved
+            logger.error("Experiment %s: retrieval stopped: %s", pslot, e)
             failed.append(pslot)
         else:
             logger.info("Finished experiment %s", pslot)
